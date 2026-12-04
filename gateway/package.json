@@ -1,0 +1,18 @@
+{
+  "name": "renderready-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Crawler/human gateway with in-process renderready, LRU cache, render queue",
+  "main": "src/server.mjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "renderready": "1.0.2"
+  }
+}

@@ -1,0 +1,256 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createGateway, normalizePath, verifyGoogle } from '../src/gateway.mjs';
+
+const BOT = 'Mozilla/5.0 (compatible; bingbot/2.0)';
+const HOST = 'app.test';
+let origin, originPort;
+
+before(async () => {
+  origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'x-origin': '1' });
+    res.end(`origin ${req.method} ${req.url}`);
+  });
+  await new Promise(r => origin.listen(0, '127.0.0.1', r));
+  originPort = origin.address().port;
+});
+after(() => origin.close());
+
+function fakeRenderer(fn) {
+  const calls = [];
+  return {
+    calls,
+    render: async url => {
+      calls.push(url);
+      return fn(url, calls.length);
+    },
+    isReady: () => true,
+    stats: () => ({ ready: true }),
+  };
+}
+const ok = url => ({
+  html: `<html>${url}</html>`,
+  statusCode: 200,
+  headers: {},
+  timedOut: false,
+  durationMs: 5,
+});
+
+async function gw(renderer, extra = {}) {
+  let t = 1_000_000;
+  const g = createGateway({
+    renderer,
+    apps: { [HOST]: { host: '127.0.0.1', port: originPort } },
+    log: () => {},
+    verify: async () => false,
+    now: () => t,
+    ...extra,
+  });
+  await new Promise(r => g.server.listen(0, '127.0.0.1', r));
+  const port = g.server.address().port;
+  const req = (path, { ua = BOT, method = 'GET', headers = {} } = {}) =>
+    new Promise((resolve, reject) => {
+      const r = http.request(
+        { port, path, method, headers: { host: HOST, 'user-agent': ua, ...headers } },
+        res => {
+          let body = '';
+          res.on('data', c => (body += c));
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        },
+      );
+      r.on('error', reject);
+      r.end();
+    });
+  return { g, req, advance: ms => (t += ms), close: () => g.server.close() };
+}
+
+test('humans are proxied to the app untouched', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr);
+  const r = await req('/a?b=1', { ua: 'Mozilla/5.0 Chrome/131' });
+  assert.equal(r.body, 'origin GET /a?b=1');
+  assert.equal(rr.calls.length, 0);
+  close();
+});
+
+test('crawlers get the exact path rendered, tracking params removed', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr);
+  const r = await req('/deep/page?z=2&utm_source=x&a=1');
+  assert.equal(r.status, 200);
+  assert.equal(rr.calls[0], `https://${HOST}/deep/page?a=1&z=2`);
+  assert.equal(r.headers.vary, 'User-Agent');
+  assert.equal(r.headers['x-prerender-cache'], 'miss');
+  close();
+});
+
+test('second request is a cache hit; HEAD has no body', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr);
+  await req('/p');
+  const r = await req('/p');
+  const h = await req('/p', { method: 'HEAD' });
+  assert.equal(r.headers['x-prerender-cache'], 'hit');
+  assert.equal(h.body, '');
+  assert.equal(rr.calls.length, 1);
+  close();
+});
+
+test('redirects keep status and Location', async () => {
+  const rr = fakeRenderer(() => ({
+    html: '',
+    statusCode: 301,
+    headers: { location: 'https://app.test/new' },
+    timedOut: false,
+  }));
+  const { req, close } = await gw(rr);
+  const r = await req('/old');
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.location, 'https://app.test/new');
+  close();
+});
+
+test('timed-out renders return 503 and are never cached', async () => {
+  const rr = fakeRenderer(() => ({
+    html: '<partial>',
+    statusCode: 200,
+    headers: {},
+    timedOut: true,
+  }));
+  const { req, close } = await gw(rr);
+  const a = await req('/slow');
+  const b = await req('/slow');
+  assert.equal(a.status, 503);
+  assert.equal(a.headers['retry-after'], '30');
+  assert.equal(b.status, 503);
+  assert.equal(rr.calls.length, 2);
+  close();
+});
+
+test('concurrent identical misses share one render', async () => {
+  const rr = fakeRenderer(async u => {
+    await new Promise(r => setTimeout(r, 50));
+    return ok(u);
+  });
+  const { req, close } = await gw(rr);
+  const rs = await Promise.all(Array.from({ length: 5 }, () => req('/same')));
+  assert.ok(rs.every(r => r.status === 200));
+  assert.equal(rr.calls.length, 1);
+  close();
+});
+
+test('queue overflow returns 503 instead of piling up', async () => {
+  const rr = fakeRenderer(async u => {
+    await new Promise(r => setTimeout(r, 50));
+    return ok(u);
+  });
+  const { req, close } = await gw(rr, { maxConcurrent: 1, maxQueue: 1, missesPerIpPerMin: 100 });
+  const rs = await Promise.all(['/1', '/2', '/3', '/4'].map(p => req(p)));
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 200, 503, 503]);
+  close();
+});
+
+test('unverified Googlebot is proxied, not rendered', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr);
+  const r = await req('/x', { ua: 'Mozilla/5.0 (compatible; Googlebot/2.1)' });
+  assert.equal(r.body, 'origin GET /x');
+  assert.equal(rr.calls.length, 0);
+  close();
+});
+
+test('verified Googlebot is rendered', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr, { verify: async () => true });
+  const r = await req('/x', { ua: 'Mozilla/5.0 (compatible; Googlebot/2.1)' });
+  assert.equal(r.headers['x-prerender-cache'], 'miss');
+  assert.equal(rr.calls.length, 1);
+  close();
+});
+
+test('per-IP miss limit falls back to the app', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr, { missesPerIpPerMin: 2 });
+  await req('/1');
+  await req('/2');
+  const r = await req('/3');
+  assert.equal(r.body, 'origin GET /3');
+  assert.equal(rr.calls.length, 2);
+  close();
+});
+
+test('renderer self-requests and unknown hosts', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr);
+  assert.equal((await req('/r', { headers: { 'x-renderready': '1' } })).body, 'origin GET /r');
+  assert.equal((await req('/', { headers: { host: 'nope.test' } })).status, 404);
+  close();
+});
+
+test('stale entries are served and refreshed in the background', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, advance, close } = await gw(rr, { defaultTtlS: 10 });
+  await req('/s');
+  advance(15_000);
+  const r = await req('/s');
+  assert.equal(r.headers['x-prerender-cache'], 'stale');
+  await new Promise(res => setTimeout(res, 20));
+  assert.equal(rr.calls.length, 2);
+  close();
+});
+
+test('normalizePath and verifyGoogle', async () => {
+  assert.equal(normalizePath('/p?b=2&gclid=1&a=1'), '/p?a=1&b=2');
+  const res = (names, addr) => ({
+    reverse: async () => names,
+    lookup: async () => [{ address: addr }],
+  });
+  assert.equal(
+    await verifyGoogle('66.249.66.1', res(['crawl-66-249-66-1.googlebot.com'], '66.249.66.1')),
+    true,
+  );
+  assert.equal(
+    await verifyGoogle('1.2.3.4', res(['evil.googlebot.com.attacker.net'], '1.2.3.4')),
+    false,
+  );
+  assert.equal(await verifyGoogle('1.2.3.4', res(['x.googlebot.com'], '9.9.9.9')), false);
+});
+
+test('WebSocket upgrades pass through to the app', async () => {
+  const wsOrigin = http.createServer();
+  wsOrigin.on('upgrade', (req, sock) => {
+    sock.write(
+      'HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n',
+    );
+    sock.on('data', d => sock.write(`echo:${d}`));
+  });
+  await new Promise(r => wsOrigin.listen(0, '127.0.0.1', r));
+  const rr = fakeRenderer(ok);
+  const g = createGateway({
+    renderer: rr,
+    apps: { [HOST]: { host: '127.0.0.1', port: wsOrigin.address().port } },
+    log: () => {},
+  });
+  await new Promise(r => g.server.listen(0, '127.0.0.1', r));
+  const got = await new Promise((resolve, reject) => {
+    const r = http.request({
+      port: g.server.address().port,
+      path: '/_stcore/stream',
+      headers: { host: HOST, connection: 'Upgrade', upgrade: 'websocket', 'user-agent': BOT },
+    });
+    r.on('upgrade', (res, sock) => {
+      sock.write('ping');
+      sock.once('data', d => {
+        resolve([res.statusCode, String(d)]);
+        sock.destroy();
+      });
+    });
+    r.on('error', reject);
+    r.end();
+  });
+  assert.deepEqual(got, [101, 'echo:ping']);
+  assert.equal(rr.calls.length, 0);
+  g.server.close();
+  wsOrigin.close();
+});
