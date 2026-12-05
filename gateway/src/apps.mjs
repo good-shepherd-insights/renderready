@@ -1,5 +1,5 @@
 // Loads the site list. Accepts either the gateway's own map
-//   { "<public host>": { host, port, tls?, servername?, ca?, ttlS? } }
+//   { "<public host>": { host, port, tls?, servername?, hostHeader?, ca?, ttlS? } }
 // or Accelerate's customers.json
 //   { "customers": [{ hostname, origin: "scheme://host[:port]", renderReady, ... }] }
 // so one file can drive both services. From customers.json only renderReady
@@ -16,6 +16,7 @@ export function parseApps(json) {
       port: Number(u.port) || (tls ? 443 : 80),
       ...(tls ? { tls: true } : {}),
       ...(c.servername ? { servername: c.servername } : {}),
+      ...(c.originHost ? { hostHeader: c.originHost } : {}),
       ...(c.ttlS ? { ttlS: c.ttlS } : {}),
     };
   }

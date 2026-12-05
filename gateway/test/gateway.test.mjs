@@ -301,6 +301,24 @@ test('apps with tls: true are proxied over HTTPS', async () => {
   });
   assert.equal(body, 'tls origin /p');
   g.server.close();
+  // hostHeader: the origin sees that Host, and the cert is checked against it.
+  const seen = [];
+  tlsOrigin.on('request', req => seen.push(req.headers.host));
+  const hh = createGateway({
+    renderer: fakeRenderer(ok),
+    apps: { [HOST]: { ...app, servername: undefined, hostHeader: 'localhost' } },
+    log: () => {},
+  });
+  await new Promise(r => hh.server.listen(0, '127.0.0.1', r));
+  const hhCode = await new Promise(resolve =>
+    http.get({ port: hh.server.address().port, path: '/', headers: { host: HOST } }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    }),
+  );
+  assert.equal(hhCode, 200);
+  assert.equal(seen.at(-1), 'localhost');
+  hh.server.close();
   // Without servername the cert is checked against the public Host and refused.
   const strict = createGateway({
     renderer: fakeRenderer(ok),

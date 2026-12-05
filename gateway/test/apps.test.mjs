@@ -18,10 +18,22 @@ test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
         ttlS: 600,
       },
       { hostname: 'plain.example.com', origin: 'http://127.0.0.1:9000', renderReady: false },
+      {
+        hostname: 'moved.example.com',
+        origin: 'https://origin.host.net',
+        originHost: 'staging.example.com',
+        renderReady: true,
+      },
     ],
   });
   assert.deepEqual(apps, {
     'r780.example.com': { host: '127.0.0.1', port: 8504 },
     'wp.example.com': { host: 'origin.example.com', port: 443, tls: true, ttlS: 600 },
+    'moved.example.com': {
+      host: 'origin.host.net',
+      port: 443,
+      tls: true,
+      hostHeader: 'staging.example.com',
+    },
   });
 });

@@ -174,16 +174,22 @@ export function createGateway(opts) {
   }
 
   // An app with "tls": true is reached over HTTPS (e.g. WordPress on another server).
-  // The origin certificate is checked against the request's Host unless the app
-  // sets "servername"; "ca" (PEM) trusts a private CA.
+  // The origin gets the public Host unless the app sets "hostHeader", and its
+  // certificate is checked against that same name unless the app sets
+  // "servername"; "ca" (PEM) trusts a private CA.
   const client = target => (target.tls ? https : http);
   const tlsOpts = target =>
     target.tls
       ? {
-          ...(target.servername ? { servername: target.servername } : {}),
+          ...(target.servername || target.hostHeader
+            ? { servername: target.servername || target.hostHeader }
+            : {}),
           ...(target.ca ? { ca: target.ca } : {}),
         }
       : {};
+
+  const originHeaders = (target, req) =>
+    target.hostHeader ? { ...req.headers, host: target.hostHeader } : req.headers;
 
   function proxy(target, req, res) {
     const up = client(target).request(
@@ -193,7 +199,7 @@ export function createGateway(opts) {
         ...tlsOpts(target),
         path: req.url,
         method: req.method,
-        headers: req.headers,
+        headers: originHeaders(target, req),
       },
       r => {
         res.writeHead(r.statusCode, r.headers);
@@ -293,7 +299,7 @@ export function createGateway(opts) {
       ...tlsOpts(app),
       path: req.url,
       method: req.method,
-      headers: req.headers,
+      headers: originHeaders(app, req),
     });
     up.on('upgrade', (r, upSocket, upHead) => {
       socket.write(
