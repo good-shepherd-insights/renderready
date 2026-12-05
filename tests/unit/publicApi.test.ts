@@ -31,6 +31,7 @@ const PUBLIC_VALUE_EXPORTS = [
   'ConfigError',
   'InvalidUrlError',
   'RenderError',
+  'RenderQueueFullError',
   'RenderReadyError',
   'UrlNotAllowedError',
   'isRenderReadyError',
@@ -56,6 +57,7 @@ describe('public API', () => {
       publicApi.ConfigError,
       publicApi.InvalidUrlError,
       publicApi.RenderError,
+      publicApi.RenderQueueFullError,
       publicApi.UrlNotAllowedError,
     ];
 

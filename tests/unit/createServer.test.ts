@@ -5,6 +5,7 @@ import {
   BrowserUnavailableError,
   InvalidUrlError,
   RenderError,
+  RenderQueueFullError,
   UrlNotAllowedError,
 } from '../../src/errors.js';
 import { noopLogger } from '../../src/logger.js';
@@ -36,6 +37,7 @@ function stubRenderer(
     })),
     isReady: vi.fn(() => true),
     stats: vi.fn(() => ({ ready: true, inFlight: 0, renderCount: 3, uptimeMs: 1_000 })),
+    load: vi.fn(() => ({ active: 0, queued: 0 })),
     config,
     logger: noopLogger,
     ...overrides,
@@ -450,6 +452,144 @@ describe('GET /render', () => {
       const header = response.headers['x-renderready-error'] as string;
       expect(header).not.toMatch(/[\r\n]/);
       expect(header).toContain('line one line two');
+    });
+  });
+});
+
+describe('render cache', () => {
+  const page = (overrides: Partial<RenderResult> = {}) =>
+    vi.fn(async (url: string): Promise<RenderResult> => ({
+      url,
+      renderId: 'r',
+      html: '<html>ok</html>',
+      statusCode: 200,
+      headers: {},
+      isRedirect: false,
+      timedOut: false,
+      durationMs: 1,
+      ...overrides,
+    }));
+  const get = (active: RenderReadyServer, query: string) =>
+    active.fastify.inject({ method: 'GET', url: `/render?url=${query}` });
+
+  it('serves a repeat request from cache', async () => {
+    const renderer = stubRenderer({ render: page() });
+    const active = build(renderer);
+
+    const first = await get(active, 'https://a.test/');
+    const second = await get(active, 'https://a.test/');
+
+    expect(first.headers['x-renderready-cache']).toBe('miss');
+    expect(second.headers['x-renderready-cache']).toBe('hit');
+    expect(second.body).toBe('<html>ok</html>');
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one render between identical concurrent requests', async () => {
+    let finish: (() => void) | undefined;
+    const render = vi.fn(async (url: string): Promise<RenderResult> => {
+      await new Promise<void>(resolve => {
+        finish = resolve;
+      });
+      return {
+        url,
+        renderId: 'r',
+        html: 'x',
+        statusCode: 200,
+        headers: {},
+        isRedirect: false,
+        timedOut: false,
+        durationMs: 1,
+      };
+    });
+    const active = build(stubRenderer({ render }));
+
+    const requests = Promise.all([1, 2, 3].map(() => get(active, 'https://a.test/')));
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    finish?.();
+    const responses = await requests;
+
+    expect(responses.map(r => r.statusCode)).toEqual([200, 200, 200]);
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
+  it('keys on every option, not just the URL', async () => {
+    const renderer = stubRenderer({ render: page() });
+    const active = build(renderer);
+
+    await get(active, 'https://a.test/');
+    await get(active, 'https://a.test/&width=800');
+
+    expect(renderer.render).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches a timed-out render, and asks the crawler to come back', async () => {
+    const renderer = stubRenderer({ render: page({ timedOut: true, statusCode: 503 }) });
+    const active = build(renderer);
+
+    const first = await get(active, 'https://a.test/');
+    await get(active, 'https://a.test/');
+
+    expect(first.statusCode).toBe(503);
+    expect(first.headers['retry-after']).toBe('30');
+    expect(renderer.render).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches a server error', async () => {
+    const renderer = stubRenderer({ render: page({ statusCode: 500 }) });
+    const active = build(renderer);
+
+    await get(active, 'https://a.test/');
+    await get(active, 'https://a.test/');
+
+    expect(renderer.render).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches a redirect and a 404', async () => {
+    const renderer = stubRenderer({ render: page({ statusCode: 404 }) });
+    const active = build(renderer);
+
+    await get(active, 'https://a.test/gone');
+    const second = await get(active, 'https://a.test/gone');
+
+    expect(second.statusCode).toBe(404);
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+  });
+
+  it('is off with cacheMaxMb: 0', async () => {
+    const renderer = stubRenderer({ render: page() });
+    const active = build(renderer, { cacheMaxMb: 0 });
+
+    await get(active, 'https://a.test/');
+    await get(active, 'https://a.test/');
+
+    expect(renderer.render).toHaveBeenCalledTimes(2);
+  });
+
+  it('maps a full render queue to 503 with a longer Retry-After', async () => {
+    const renderer = stubRenderer({
+      render: vi.fn(async () => {
+        throw new RenderQueueFullError('full');
+      }),
+    });
+    const active = build(renderer);
+
+    const response = await get(active, 'https://a.test/');
+
+    expect(response.statusCode).toBe(503);
+    expect(response.headers['retry-after']).toBe('30');
+    expect(response.json()).toMatchObject({ error: 'RENDER_QUEUE_FULL' });
+  });
+
+  it('reports render load and cache counters on /health', async () => {
+    const active = build(stubRenderer({ render: page() }));
+    await get(active, 'https://a.test/');
+
+    const response = await active.fastify.inject({ method: 'GET', url: '/health' });
+
+    expect(response.json()).toMatchObject({
+      renders: { active: 0, queued: 0 },
+      cache: { entries: 1, hits: 0, misses: 1 },
     });
   });
 });

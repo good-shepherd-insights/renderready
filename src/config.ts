@@ -78,14 +78,26 @@ export interface RenderReadyOptions {
    */
   followRedirects?: boolean;
   /**
-   * Status to report when the readiness wait times out. Env `TIMEOUT_STATUS_CODE`.
-   * Default `null`, meaning keep whatever status the origin returned.
+   * Status to report when the readiness wait times out. Env `TIMEOUT_STATUS_CODE`
+   * (`keep` for `null`). Default `503`, so a crawler retries later instead of
+   * indexing a half-rendered page. `null` keeps whatever status the origin returned.
    */
   timeoutStatusCode?: number | null;
   /** Status to report when a render fails outright. Env `RENDER_ERROR_STATUS_CODE`. Default `504`. */
   renderErrorStatusCode?: number;
   /** User-Agent for page requests. Env `USER_AGENT`. Default `null` (Chromium's own, suffixed). */
   userAgent?: string | null;
+  /**
+   * Renders allowed to run at once; the rest wait in a queue. Env
+   * `MAX_CONCURRENT_RENDERS`. Default `4`. Each render is a browser context, so
+   * this is what bounds memory and CPU.
+   */
+  maxConcurrentRenders?: number;
+  /**
+   * Renders allowed to wait for a slot. Past this a render is refused at once with
+   * `RenderQueueFullError` (503). Env `MAX_QUEUED_RENDERS`. Default `50`.
+   */
+  maxQueuedRenders?: number;
   /** Viewport width. Env `VIEWPORT_WIDTH`. Default `1440`. */
   viewportWidth?: number;
   /** Viewport height. Env `VIEWPORT_HEIGHT`. Default `718`. */
@@ -120,6 +132,14 @@ export interface RenderReadyOptions {
    */
   basicAuth?: { username: string; password: string } | null;
 
+  /**
+   * Memory for the server's render cache, in MB. Env `CACHE_MAX_MB`. Default `64`;
+   * `0` turns the cache off. Server only: `createRenderer` never caches.
+   */
+  cacheMaxMb?: number;
+  /** How long a cached render is served, in seconds. Env `CACHE_TTL`. Default `3600`. */
+  cacheTtl?: number;
+
   /** Verbosity of the built-in logger. Env `LOG_LEVEL`. Default `info`. */
   logLevel?: LogLevel;
   /** Replace the built-in logger entirely. Not validated — bring anything compatible. */
@@ -150,6 +170,8 @@ export interface RenderConfig {
   followRedirects: boolean;
   timeoutStatusCode: number | null;
   renderErrorStatusCode: number;
+  maxConcurrentRenders: number;
+  maxQueuedRenders: number;
   userAgent: string | null;
   viewportWidth: number;
   viewportHeight: number;
@@ -160,6 +182,11 @@ export interface RenderConfig {
   injectRenderMeta: boolean;
   blockedResourceTypes: ResourceType[];
   blockedUrlPatterns: string[];
+}
+
+export interface CacheConfig {
+  maxMb: number;
+  ttl: number;
 }
 
 export interface AccessConfig {
@@ -173,6 +200,7 @@ export interface RenderReadyConfig {
   server: ServerConfig;
   browser: BrowserConfig;
   render: RenderConfig;
+  cache: CacheConfig;
   access: AccessConfig;
   logLevel: LogLevel;
 }
@@ -345,11 +373,12 @@ function validate(candidate: {
   server: Record<string, unknown>;
   browser: Record<string, unknown>;
   render: Record<string, unknown>;
+  cache: Record<string, unknown>;
   access: Record<string, unknown>;
   logLevel: unknown;
 }): void {
   const v = createValidator();
-  const { server, browser, render, access } = candidate;
+  const { server, browser, render, cache, access } = candidate;
 
   v.int('port', server.port, 0, MAX_PORT);
   v.text('host', server.host);
@@ -373,6 +402,10 @@ function validate(candidate: {
     v.int('timeoutStatusCode', render.timeoutStatusCode, MIN_STATUS, MAX_STATUS);
   }
   v.int('renderErrorStatusCode', render.renderErrorStatusCode, MIN_STATUS, MAX_STATUS);
+  v.int('maxConcurrentRenders', render.maxConcurrentRenders, 1);
+  v.int('maxQueuedRenders', render.maxQueuedRenders, 0);
+  v.int('cacheMaxMb', cache.maxMb, 0);
+  v.int('cacheTtl', cache.ttl, 1);
   if (render.userAgent !== null) {
     v.text('userAgent', render.userAgent);
   }
@@ -461,9 +494,19 @@ export function resolveConfig(
         options.waitAfterLastRequest ?? readInt(env, 'WAIT_AFTER_LAST_REQUEST') ?? 500,
       renderReadyDelay: options.renderReadyDelay ?? readInt(env, 'RENDER_READY_DELAY') ?? 1_000,
       followRedirects: options.followRedirects ?? readBool(env, 'FOLLOW_REDIRECTS') ?? false,
-      timeoutStatusCode: options.timeoutStatusCode ?? readInt(env, 'TIMEOUT_STATUS_CODE') ?? null,
+      // `null` is a real choice here (keep the origin's status), so an explicit
+      // `null` option must not fall through to the environment or the default.
+      timeoutStatusCode:
+        options.timeoutStatusCode !== undefined
+          ? options.timeoutStatusCode
+          : readString(env, 'TIMEOUT_STATUS_CODE')?.toLowerCase() === 'keep'
+            ? null
+            : (readInt(env, 'TIMEOUT_STATUS_CODE') ?? 503),
       renderErrorStatusCode:
         options.renderErrorStatusCode ?? readInt(env, 'RENDER_ERROR_STATUS_CODE') ?? 504,
+      maxConcurrentRenders:
+        options.maxConcurrentRenders ?? readInt(env, 'MAX_CONCURRENT_RENDERS') ?? 4,
+      maxQueuedRenders: options.maxQueuedRenders ?? readInt(env, 'MAX_QUEUED_RENDERS') ?? 50,
       userAgent: options.userAgent ?? readString(env, 'USER_AGENT') ?? null,
       viewportWidth: options.viewportWidth ?? readInt(env, 'VIEWPORT_WIDTH') ?? 1440,
       viewportHeight: options.viewportHeight ?? readInt(env, 'VIEWPORT_HEIGHT') ?? 718,
@@ -475,6 +518,10 @@ export function resolveConfig(
       blockedResourceTypes:
         options.blockedResourceTypes ?? readList(env, 'BLOCKED_RESOURCE_TYPES') ?? [],
       blockedUrlPatterns: options.blockedUrlPatterns ?? readList(env, 'BLOCKED_URL_PATTERNS') ?? [],
+    },
+    cache: {
+      maxMb: options.cacheMaxMb ?? readInt(env, 'CACHE_MAX_MB') ?? 64,
+      ttl: options.cacheTtl ?? readInt(env, 'CACHE_TTL') ?? 3600,
     },
     access: {
       allowedDomains: options.allowedDomains ?? readList(env, 'ALLOWED_DOMAINS') ?? [],

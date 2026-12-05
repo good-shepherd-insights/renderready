@@ -1,9 +1,12 @@
 # renderready
 
-[![npm](https://img.shields.io/npm/v/renderready?logo=npm)](https://www.npmjs.com/package/renderready)
-[![CI](https://github.com/lukapozega/renderready/actions/workflows/ci.yml/badge.svg)](https://github.com/lukapozega/renderready/actions/workflows/ci.yml)
-[![node](https://img.shields.io/node/v/renderready)](https://nodejs.org)
-[![license](https://img.shields.io/npm/l/renderready)](./LICENSE)
+[![CI](https://github.com/good-shepherd-insights/renderready/actions/workflows/ci.yml/badge.svg)](https://github.com/good-shepherd-insights/renderready/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+
+> **Good Shepherd Insights fork** of [lukapozega/renderready](https://github.com/lukapozega/renderready),
+> from 2.0.0 on with production defaults (bounded renders, render cache, 503 on timeout). The npm
+> name `renderready` belongs to upstream, so this fork ships as GitHub release tarballs under the
+> same package name.
 
 Prerender any JavaScript web page to static HTML. Send it a URL over HTTP, get back the fully
 rendered DOM — no `<script>` tags, correct status codes, ready for crawlers.
@@ -12,7 +15,7 @@ Built on Playwright and headless Chromium. Two runtime dependencies — `playwri
 `fastify` — and no database, no queue broker, no cloud service.
 
 ```bash
-npm install renderready
+npm install https://github.com/good-shepherd-insights/renderready/releases/download/v2.0.0/renderready-2.0.0.tgz
 npx playwright install chromium
 ```
 
@@ -215,8 +218,24 @@ long-polling, streaming, or a keep-alive connection never reaches it, which woul
 at the full timeout. For the same reason, WebSocket and EventSource requests are excluded from the
 in-flight count: they never finish.
 
-A timeout is **not** an error. You get whatever had rendered, `timedOut: true`, and the
-`x-renderready-timed-out` header, because partial content is usually more useful than nothing.
+A timeout is **not** an error, but it is not reported as a success either. You get whatever had
+rendered, `timedOut: true`, the `x-renderready-timed-out` header, and status `503` with
+`Retry-After: 30`, so a crawler comes back later instead of indexing half a page. Set
+`timeoutStatusCode: null` (`TIMEOUT_STATUS_CODE=keep`) to keep the origin's status instead.
+
+## Load and caching
+
+Each render is a browser context, so renders are limited: `maxConcurrentRenders` (default `4`) run
+at once, up to `maxQueuedRenders` (default `50`) wait, and beyond that a render is refused at once
+with `503`, `Retry-After: 30` and error code `RENDER_QUEUE_FULL`. This applies to `createRenderer`
+too.
+
+The server keeps finished renders in memory (default `64` MB, `3600` s) and answers a repeat
+request from there, with `x-renderready-cache: hit`. Identical requests that arrive while a render
+is running share it. Only complete renders with status 200, 203, 301, 302, 307, 308, 404 or 410
+are kept; timed-out renders and errors never are. Every request option is part of the key. A restart
+empties the cache; `cacheMaxMb: 0` turns it off. `/health` reports `renders` (active, queued) and
+`cache` (entries, bytes, hits, misses).
 
 ## Status codes
 
@@ -224,8 +243,8 @@ Resolved in increasing order of specificity:
 
 1. Whatever the origin returned.
 2. `renderErrorStatusCode` (default `504`) if there was no response at all.
-3. `timeoutStatusCode`, if the render timed out and you configured one. Unset by default, meaning
-   the origin's status is kept.
+3. `timeoutStatusCode`, if the render timed out. `503` by default; `null` keeps the origin's
+   status.
 4. `<meta name="renderready-status-code">`, if the page declared one — your app knows its own routing
    better than our timeout heuristic does.
 
@@ -287,12 +306,21 @@ routing every request through Node to abort it.
 | `waitAfterLastRequest`  | `WAIT_AFTER_LAST_REQUEST`  | `500`                    | Network-quiet window.                                       |
 | `renderReadyDelay`      | `RENDER_READY_DELAY`       | `1000`                   | Grace period after the flag turns true.                     |
 | `followRedirects`       | `FOLLOW_REDIRECTS`         | `false`                  |                                                             |
-| `timeoutStatusCode`     | `TIMEOUT_STATUS_CODE`      | `null`                   | `null` keeps the origin's status.                           |
+| `timeoutStatusCode`     | `TIMEOUT_STATUS_CODE`      | `503`                    | `null` (env `keep`) keeps the origin's status.              |
 | `renderErrorStatusCode` | `RENDER_ERROR_STATUS_CODE` | `504`                    |                                                             |
+| `maxConcurrentRenders`  | `MAX_CONCURRENT_RENDERS`   | `4`                      | Renders running at once.                                    |
+| `maxQueuedRenders`      | `MAX_QUEUED_RENDERS`       | `50`                     | Renders waiting; past this, `503`.                          |
 | `userAgent`             | `USER_AGENT`               | —                        | Unset means Chromium's own, with `Headless` removed.        |
 | `viewportWidth`         | `VIEWPORT_WIDTH`           | `1440`                   |                                                             |
 | `viewportHeight`        | `VIEWPORT_HEIGHT`          | `718`                    |                                                             |
 | `originHeaders`         | —                          | `{'X-RenderReady': '1'}` | Sent **to the origin** so your app can detect the renderer. |
+
+### Cache (server only)
+
+| Option       | Env            | Default |                          |
+| ------------ | -------------- | ------- | ------------------------ |
+| `cacheMaxMb` | `CACHE_MAX_MB` | `64`    | `0` turns the cache off. |
+| `cacheTtl`   | `CACHE_TTL`    | `3600`  | Seconds.                 |
 
 ### Output
 
@@ -392,6 +420,7 @@ too.
 | `InvalidUrlError`         | `INVALID_URL`           | `400`        | The URL is absent, malformed, or not `http(s)`.        |
 | `UrlNotAllowedError`      | `URL_NOT_ALLOWED`       | `404`        | Excluded by `allowedDomains` / `blockedDomains`.       |
 | `BrowserUnavailableError` | `BROWSER_UNAVAILABLE`   | `503`        | Mid-relaunch and it did not come back. Retry.          |
+| `RenderQueueFullError`    | `RENDER_QUEUE_FULL`     | `503`        | Too many renders running and waiting. Retry.           |
 | `BrowserLaunchError`      | `BROWSER_LAUNCH_FAILED` | —            | Chromium could not be launched at all. Fatal.          |
 | `RenderError`             | `RENDER_FAILED`         | —            | Navigation or content extraction failed for this page. |
 

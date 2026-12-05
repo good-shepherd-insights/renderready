@@ -29,8 +29,11 @@ describe('resolveConfig', () => {
     expect(config.render.waitAfterLastRequest).toBe(500);
     expect(config.render.renderReadyDelay).toBe(1_000);
     expect(config.render.followRedirects).toBe(false);
-    expect(config.render.timeoutStatusCode).toBeNull();
+    expect(config.render.timeoutStatusCode).toBe(503);
     expect(config.render.renderErrorStatusCode).toBe(504);
+    expect(config.render.maxConcurrentRenders).toBe(4);
+    expect(config.render.maxQueuedRenders).toBe(50);
+    expect(config.cache).toEqual({ maxMb: 64, ttl: 3600 });
     expect(config.render.userAgent).toBeNull();
     expect(config.render.viewportWidth).toBe(1440);
     expect(config.render.viewportHeight).toBe(718);
@@ -41,6 +44,32 @@ describe('resolveConfig', () => {
     expect(config.render.injectRenderMeta).toBe(false);
     expect(config.access).toEqual({ allowedDomains: [], blockedDomains: [], basicAuth: null });
     expect(config.logLevel).toBe('info');
+  });
+
+  it('keeps the origin status on timeout only when asked to', () => {
+    expect(resolveConfig({ timeoutStatusCode: null }, NO_ENV).render.timeoutStatusCode).toBeNull();
+    expect(resolveConfig({}, { TIMEOUT_STATUS_CODE: 'keep' }).render.timeoutStatusCode).toBeNull();
+    expect(resolveConfig({}, { TIMEOUT_STATUS_CODE: '504' }).render.timeoutStatusCode).toBe(504);
+    // An explicit null option beats the environment.
+    expect(
+      resolveConfig({ timeoutStatusCode: null }, { TIMEOUT_STATUS_CODE: '504' }).render
+        .timeoutStatusCode,
+    ).toBeNull();
+  });
+
+  it('reads render limits and cache settings from the environment', () => {
+    const config = resolveConfig(
+      {},
+      { MAX_CONCURRENT_RENDERS: '2', MAX_QUEUED_RENDERS: '0', CACHE_MAX_MB: '0', CACHE_TTL: '60' },
+    );
+
+    expect(config.render.maxConcurrentRenders).toBe(2);
+    expect(config.render.maxQueuedRenders).toBe(0);
+    expect(config.cache).toEqual({ maxMb: 0, ttl: 60 });
+  });
+
+  it('rejects a zero concurrency limit', () => {
+    expect(() => resolveConfig({ maxConcurrentRenders: 0 }, NO_ENV)).toThrow(ConfigError);
   });
 
   it('does not hand out the shared default origin-headers object', () => {
