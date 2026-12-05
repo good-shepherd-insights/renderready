@@ -31,6 +31,10 @@ const { server } = createGateway({
   maxConcurrent: num('MAX_CONCURRENT_RENDERS', 2),
   maxQueue: num('MAX_QUEUE', 50),
   missesPerIpPerMin: num('MISSES_PER_IP_PER_MIN', 10),
+  // RENDER_SCHEME / RENDER_PORT: render `http://<host>:<port><path>` instead of
+  // the public `https://<host><path>`, e.g. for a site not yet behind its domain.
+  renderUrl: (h, p) =>
+    `${env.RENDER_SCHEME || 'https'}://${h}${env.RENDER_PORT ? `:${env.RENDER_PORT}` : ''}${p}`,
 });
 const port = num('PORT', 8610);
 const host = env.HOST || '127.0.0.1';

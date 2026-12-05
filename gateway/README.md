@@ -1,7 +1,17 @@
-# renderready-gateway
+# renderready gateway
 
-One container that routes crawler traffic to prerendered HTML and everyone else to the app.
-Replaces the `ua-switch` + `renderready` systemd pair from `gs-prerender-service`.
+Part of **Beacon**. Search engines and AI crawlers (GPTBot, ClaudeBot, PerplexityBot
+do not run JavaScript) get fully rendered HTML of the exact page they asked for;
+people and WebSockets go straight to the site. One container, running the
+renderready library from this repo (2.0.0, our fork). Replaces the `ua-switch` +
+`renderready` systemd pair from `gs-prerender-service`.
+
+| Beacon product                                          | Repo                                                                 | Port (loopback)        |
+| ------------------------------------------------------- | -------------------------------------------------------------------- | ---------------------- |
+| **Accelerate**: page cache, image optimisation, routing | [`accelerate`](https://github.com/good-shepherd-insights/accelerate) | `8611` (images `8090`) |
+| **renderready**: rendered HTML for crawlers (this)      | `renderready`, `gateway/`                                            | `8610`                 |
+
+It runs on its own (cloudflared → renderready → site) or behind Accelerate.
 
 | Request                                       | Result                                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -15,7 +25,7 @@ Replaces the `ua-switch` + `renderready` systemd pair from `gs-prerender-service
 | Unknown Host                                  | 404                                                                                   |
 
 Every rendered response carries `Vary: User-Agent`. Status and `Location` are preserved.
-Health and counters: `GET /__gateway/health` with a Host not in `apps.json`.
+Health and counters: `GET /__renderready/health` with a Host not in `apps.json`.
 
 ## Apps
 
@@ -38,15 +48,16 @@ Health and counters: `GET /__gateway/health` with a Host not in `apps.json`.
 Host unless `servername` is set; `ca` (PEM) trusts a private CA. `ttlS` overrides
 `CACHE_TTL_S` per site. The same list is the renderer's allow-list.
 
-## With gsi-edge
+## With Accelerate
 
-The gateway runs on its own (cloudflared → gateway → app) or behind
-[gsi-edge](https://github.com/good-shepherd-insights/gsi-edge), which caches pages
-for people and optimises images, and hands crawler requests for `renderReady` hosts
-to this gateway on `127.0.0.1:8610` unchanged. A host served that way must be in
-both `customers.json` (edge) and `apps.json` (gateway). Renders fetch
-`https://<host><path>`; renderready marks them with `X-RenderReady: 1`, so they
-pass through either service as ordinary visitors.
+Accelerate caches pages for people and optimises images, and hands crawler
+requests for `renderReady` hosts to this gateway on `127.0.0.1:8610` unchanged;
+if the gateway is down, Accelerate serves crawlers the origin page instead.
+Accelerate's compose file includes this `compose.yaml` and points
+`RENDERREADY_APPS_FILE` at its `customers.json`, which the gateway also reads, so
+one site list drives both. Renders fetch `https://<host><path>` (or
+`RENDER_SCHEME://<host>:RENDER_PORT<path>`); renderready marks them with
+`X-RenderReady: 1`, so they pass through either product as ordinary visitors.
 
 ## Run
 
@@ -56,7 +67,7 @@ docker compose up -d --build
 npm test                         # unit tests, no browser needed
 ```
 
-Settings (env): `PORT` 8610, `HOST` 127.0.0.1, `MAX_CONCURRENT_RENDERS` 2, `MAX_QUEUE` 50,
+Settings (env): `PORT` 8610, `HOST` 127.0.0.1, `RENDER_SCHEME` https, `RENDER_PORT` (unset; render `http://<host>:<port>` for a site not yet public), `MAX_CONCURRENT_RENDERS` 2, `MAX_QUEUE` 50,
 `WAIT_AFTER_LAST_REQUEST` 2000, `PAGE_LOAD_TIMEOUT` 20000, `CACHE_MAX_MB` 64, `CACHE_TTL_S` 21600,
 `MISSES_PER_IP_PER_MIN` 10, `RECYCLE_AFTER_RENDERS` 300, `CRAWLER_REGEX`, `LOG_LEVEL`.
 

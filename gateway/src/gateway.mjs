@@ -82,6 +82,9 @@ export function createGateway(opts) {
     missesPerIpPerMin = 10,
     verify = verifyGoogle,
     now = Date.now,
+    // Renders fetch the public URL by default, so the page renders exactly as a
+    // visitor sees it. Override to render a site that is not public yet.
+    renderUrl = (host, path) => `https://${host}${path}`,
   } = opts;
   const CRAWLER = new RegExp(crawlerRegex, 'i');
   const cache = new Lru(cacheMaxBytes);
@@ -207,7 +210,7 @@ export function createGateway(opts) {
 
   const server = http.createServer(async (req, res) => {
     const host = (req.headers.host || '').split(':')[0].toLowerCase();
-    if (req.url === '/__gateway/health' && !apps[host]) {
+    if (req.url === '/__renderready/health' && !apps[host]) {
       res.writeHead(renderer.isReady() ? 200 : 503, {
         'content-type': 'application/json',
         'cache-control': 'no-store',
@@ -263,7 +266,7 @@ export function createGateway(opts) {
       // stale-while-revalidate, bounded to one extra TTL
       stats.stale++;
       send(res, req.method, hit, 'stale');
-      render(key, `https://${host}${path}`, ttlS);
+      render(key, renderUrl(host, path), ttlS);
       return done('stale', hit.status);
     }
     if (!(await allowRender(ua, ip))) {
@@ -271,7 +274,7 @@ export function createGateway(opts) {
       return proxy(app, req, res);
     }
     stats.misses++;
-    const e = await render(key, `https://${host}${path}`, ttlS);
+    const e = await render(key, renderUrl(host, path), ttlS);
     if (e.busy || e.error) {
       res.writeHead(503, { 'retry-after': '30', 'cache-control': 'no-store', vary: 'User-Agent' });
       res.end();

@@ -1,7 +1,8 @@
 name: gateway
 on:
-  push: { paths: ['gateway/**', '.github/workflows/gateway.yml'] }
-  pull_request: { paths: ['gateway/**', '.github/workflows/gateway.yml'] }
+  push: { paths: ['gateway/**', 'src/**', 'package-lock.json', '.github/workflows/gateway.yml'] }
+  pull_request:
+    { paths: ['gateway/**', 'src/**', 'package-lock.json', '.github/workflows/gateway.yml'] }
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -12,4 +13,4 @@ jobs:
         with: { node-version: 22 }
       - run: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci
       - run: npm test
-      - run: docker build -t renderready-gateway:ci .
+      - run: docker build -f gateway/Dockerfile -t renderready-gateway:ci ..

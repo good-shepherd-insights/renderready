@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Crawler/human gateway with in-process renderready, LRU cache, render queue",
+  "description": "renderready gateway: prerendered HTML for search and AI crawlers, with cache, render queue and Googlebot verification",
   "main": "src/server.mjs",
   "engines": {
     "node": ">=22.12.0"
@@ -13,6 +13,6 @@
     "test": "node --test"
   },
   "dependencies": {
-    "renderready": "1.0.2"
+    "renderready": "file:.."
   }
 }

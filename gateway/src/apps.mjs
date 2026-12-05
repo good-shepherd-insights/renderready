@@ -1,6 +1,6 @@
 // Loads the site list. Accepts either the gateway's own map
 //   { "<public host>": { host, port, tls?, servername?, ca?, ttlS? } }
-// or gsi-edge's customers.json
+// or Accelerate's customers.json
 //   { "customers": [{ hostname, origin: "scheme://host[:port]", renderReady, ... }] }
 // so one file can drive both services. From customers.json only renderReady
 // sites are loaded: the gateway is the crawler path for those and nothing else.

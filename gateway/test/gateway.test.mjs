@@ -200,6 +200,14 @@ test('stale entries are served and refreshed in the background', async () => {
   close();
 });
 
+test('renderUrl overrides where renders are fetched from', async () => {
+  const rr = fakeRenderer(ok);
+  const { req, close } = await gw(rr, { renderUrl: (h, p) => `http://${h}:8620${p}` });
+  await req('/x?b=1');
+  assert.equal(rr.calls[0], `http://${HOST}:8620/x?b=1`);
+  close();
+});
+
 test('normalizePath and verifyGoogle', async () => {
   assert.equal(normalizePath('/p?b=2&gclid=1&a=1'), '/p?a=1&b=2');
   const res = (names, addr) => ({

@@ -7,7 +7,7 @@ test('gateway map passes through unchanged', () => {
   assert.equal(parseApps(m), m);
 });
 
-test('gsi-edge customers.json: renderReady sites only, origin parsed', () => {
+test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
   const apps = parseApps({
     customers: [
       { hostname: 'R780.example.com', origin: 'http://127.0.0.1:8504', renderReady: true },
