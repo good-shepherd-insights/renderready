@@ -188,6 +188,18 @@ test('renderer self-requests and unknown hosts', async () => {
   close();
 });
 
+test('a lookup function is consulted on every request', async () => {
+  let listed = false;
+  const app = { host: '127.0.0.1', port: originPort };
+  const { req, close } = await gw(fakeRenderer(ok), {
+    apps: h => (listed && h === HOST ? app : undefined),
+  });
+  assert.equal((await req('/x', { ua: 'Mozilla/5.0' })).status, 404);
+  listed = true;
+  assert.equal((await req('/x', { ua: 'Mozilla/5.0' })).body, 'origin GET /x');
+  close();
+});
+
 test('stale entries are served and refreshed in the background', async () => {
   const rr = fakeRenderer(ok);
   const { req, advance, close } = await gw(rr, { defaultTtlS: 10 });

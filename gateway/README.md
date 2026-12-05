@@ -46,7 +46,14 @@ Health and counters: `GET /__renderready/health` with a Host not in `apps.json`.
 
 `tls` reaches the origin over HTTPS, verifying its certificate against the public
 Host unless `servername` is set; `ca` (PEM) trusts a private CA. `ttlS` overrides
-`CACHE_TTL_S` per site. The same list is the renderer's allow-list.
+`CACHE_TTL_S` per site.
+
+The gateway rereads `APPS_FILE` whenever it changes (polled every second, which
+works through Docker bind mounts and volumes), so adding or removing a site
+needs no restart. A missing file is an empty list until the file appears; a
+file that fails to parse is logged and the previous list kept. Edit the file in
+place: a single-file bind mount keeps the old inode after an atomic rename.
+`APPS_JSON` (the list inline, for Cloudflare Containers) is fixed at start.
 
 ## With Accelerate
 
@@ -72,4 +79,4 @@ Settings (env): `PORT` 8610, `HOST` 127.0.0.1, `RENDER_SCHEME` https, `RENDER_PO
 `MISSES_PER_IP_PER_MIN` 10, `RECYCLE_AFTER_RENDERS` 300, `CRAWLER_REGEX`, `LOG_LEVEL`.
 
 The cache is in memory: a restart empties it. Chromium runs with `--no-sandbox` (renderready
-default), so `apps.json` must list only origins you control; it is also the renderer allow-list.
+default), so `apps.json` must list only origins you control; the gateway renders only hosts in it.

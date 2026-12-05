@@ -4,6 +4,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns/promises';
+import { appFor } from './apps.mjs';
 
 const TRACKING = /^(utm_[a-z]+|gclid|fbclid|msclkid|mc_eid|_ga)$/i;
 const CACHEABLE = new Set([200, 301, 302, 404, 410]);
@@ -86,6 +87,9 @@ export function createGateway(opts) {
     // visitor sees it. Override to render a site that is not public yet.
     renderUrl = (host, path) => `https://${host}${path}`,
   } = opts;
+  // `apps`: a lookup `host => app` (watchApps().get, which follows file
+  // changes) or a fixed `{ host: app }` map.
+  const appOf = typeof apps === 'function' ? apps : host => appFor(apps, host);
   const CRAWLER = new RegExp(crawlerRegex, 'i');
   const cache = new Lru(cacheMaxBytes);
   const inflight = new Map(); // key -> Promise (single-flight)
@@ -216,7 +220,7 @@ export function createGateway(opts) {
 
   const server = http.createServer(async (req, res) => {
     const host = (req.headers.host || '').split(':')[0].toLowerCase();
-    if (req.url === '/__renderready/health' && !apps[host]) {
+    if (req.url === '/__renderready/health' && !appOf(host)) {
       res.writeHead(renderer.isReady() ? 200 : 503, {
         'content-type': 'application/json',
         'cache-control': 'no-store',
@@ -232,7 +236,7 @@ export function createGateway(opts) {
         }),
       );
     }
-    const app = apps[host];
+    const app = appOf(host);
     if (!app) {
       res.writeHead(404);
       return res.end('unknown host');
@@ -291,7 +295,7 @@ export function createGateway(opts) {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const app = apps[(req.headers.host || '').split(':')[0].toLowerCase()];
+    const app = appOf((req.headers.host || '').split(':')[0].toLowerCase());
     if (!app) return socket.destroy();
     const up = client(app).request({
       host: app.host,

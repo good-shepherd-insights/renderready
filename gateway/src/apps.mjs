@@ -1,3 +1,5 @@
+import { readFileSync, unwatchFile, watchFile } from 'node:fs';
+
 // Loads the site list. Accepts either the gateway's own map
 //   { "<public host>": { host, port, tls?, servername?, hostHeader?, ca?, ttlS? } }
 // or Accelerate's customers.json
@@ -24,3 +26,50 @@ export function parseApps(json) {
   }
   return apps;
 }
+
+// The site list in `path`, reread whenever the file changes, so adding or
+// removing a site needs no restart. fs.watchFile polls (stat every `interval`
+// ms): unlike inotify it sees changes made through Docker volumes and bind
+// mounts. A missing file is an empty list until it appears; a file that fails
+// to read or parse keeps the previous list.
+export function watchApps(
+  path,
+  { interval = 1000, log = o => console.log(JSON.stringify(o)) } = {},
+) {
+  let apps = {};
+  let missing = false;
+  const load = () => {
+    let text;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch (err) {
+      if (err.code !== 'ENOENT')
+        return log({ msg: 'apps file unreadable, keeping list', path, error: err.message });
+      if (!missing) log({ msg: 'apps file missing, empty list until it appears', path });
+      missing = true;
+      apps = {};
+      return;
+    }
+    missing = false;
+    try {
+      const next = parseApps(JSON.parse(text));
+      if (!next || typeof next !== 'object' || Array.isArray(next))
+        throw new Error('not a site map');
+      apps = next;
+      log({ msg: 'apps loaded', path, apps: Object.keys(apps) });
+    } catch (err) {
+      log({ msg: 'apps file invalid, keeping list', path, error: err.message });
+    }
+  };
+  load();
+  // persistent: false, so the watcher alone never keeps the process alive.
+  watchFile(path, { interval, persistent: false }, load);
+  return {
+    get: host => appFor(apps, host),
+    hosts: () => Object.keys(apps),
+    close: () => unwatchFile(path, load),
+  };
+}
+
+// Own keys only: a Host such as "constructor" must not match Object.prototype.
+export const appFor = (apps, host) => (Object.hasOwn(apps, host) ? apps[host] : undefined);

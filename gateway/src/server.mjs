@@ -1,19 +1,22 @@
-// Entry point: reads env + apps file, starts renderer and gateway.
-import { readFileSync } from 'node:fs';
+// Entry point: reads env + site list, starts renderer and gateway.
 import { createRenderer } from 'renderready';
 import { createGateway } from './gateway.mjs';
-import { parseApps } from './apps.mjs';
+import { appFor, parseApps, watchApps } from './apps.mjs';
 
 const env = process.env;
 const num = (k, d) => (env[k] === undefined ? d : Number(env[k]));
-// APPS_JSON (the list inline) is for hosts with no file to mount, such as a
-// Cloudflare Container; otherwise APPS_FILE.
-const apps = parseApps(
-  JSON.parse(env.APPS_JSON || readFileSync(env.APPS_FILE || '/config/apps.json', 'utf8')),
-);
+// APPS_JSON (the list inline, fixed) is for hosts with no file to mount, such
+// as a Cloudflare Container; otherwise APPS_FILE, reread when it changes.
+let sites;
+if (env.APPS_JSON) {
+  const apps = parseApps(JSON.parse(env.APPS_JSON));
+  sites = { get: host => appFor(apps, host), hosts: () => Object.keys(apps) };
+} else {
+  sites = watchApps(env.APPS_FILE || '/config/apps.json');
+}
 
 const renderer = createRenderer({
-  allowedDomains: Object.keys(apps),
+  // No allowedDomains: the gateway 404s unlisted hosts and builds every render URL from a listed one.
   waitAfterLastRequest: num('WAIT_AFTER_LAST_REQUEST', 2000),
   pageLoadTimeout: num('PAGE_LOAD_TIMEOUT', 20000),
   recycleAfterRenders: num('RECYCLE_AFTER_RENDERS', 300),
@@ -28,7 +31,7 @@ await renderer.start();
 
 const { server } = createGateway({
   renderer,
-  apps,
+  apps: sites.get,
   ...(env.CRAWLER_REGEX ? { crawlerRegex: env.CRAWLER_REGEX } : {}),
   cacheMaxBytes: num('CACHE_MAX_MB', 64) * 1024 * 1024,
   defaultTtlS: num('CACHE_TTL_S', 6 * 3600),
@@ -43,7 +46,7 @@ const { server } = createGateway({
 const port = num('PORT', 8610);
 const host = env.HOST || '127.0.0.1';
 server.listen(port, host, () =>
-  console.log(JSON.stringify({ msg: 'listening', host, port, apps: Object.keys(apps) })),
+  console.log(JSON.stringify({ msg: 'listening', host, port, apps: sites.hosts() })),
 );
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
