@@ -13,4 +13,4 @@ jobs:
         with: { node-version: 22 }
       - run: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci
       - run: npm test
-      - run: docker build -f gateway/Dockerfile -t renderready-gateway:ci ..
+      - run: docker build -f Dockerfile -t renderready-gateway:ci ..
