@@ -17,6 +17,37 @@ Replaces the `ua-switch` + `renderready` systemd pair from `gs-prerender-service
 Every rendered response carries `Vary: User-Agent`. Status and `Location` are preserved.
 Health and counters: `GET /__gateway/health` with a Host not in `apps.json`.
 
+## Apps
+
+`apps.json` maps each public hostname to its origin:
+
+```json
+{
+  "r780badk.marylandinsights.com": { "host": "127.0.0.1", "port": 8504 },
+  "client.example.com": {
+    "host": "origin.example.com",
+    "port": 443,
+    "tls": true,
+    "servername": "origin.example.com",
+    "ttlS": 3600
+  }
+}
+```
+
+`tls` reaches the origin over HTTPS, verifying its certificate against the public
+Host unless `servername` is set; `ca` (PEM) trusts a private CA. `ttlS` overrides
+`CACHE_TTL_S` per site. The same list is the renderer's allow-list.
+
+## With gsi-edge
+
+The gateway runs on its own (cloudflared → gateway → app) or behind
+[gsi-edge](https://github.com/good-shepherd-insights/gsi-edge), which caches pages
+for people and optimises images, and hands crawler requests for `renderReady` hosts
+to this gateway on `127.0.0.1:8610` unchanged. A host served that way must be in
+both `customers.json` (edge) and `apps.json` (gateway). Renders fetch
+`https://<host><path>`; renderready marks them with `X-RenderReady: 1`, so they
+pass through either service as ordinary visitors.
+
 ## Run
 
 ```sh

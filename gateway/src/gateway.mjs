@@ -2,6 +2,7 @@
 // Humans and WebSockets go straight to the app. Crawler GET/HEAD requests get
 // prerendered HTML for the exact path asked for, from a bounded LRU cache.
 import http from 'node:http';
+import https from 'node:https';
 import dns from 'node:dns/promises';
 
 const TRACKING = /^(utm_[a-z]+|gclid|fbclid|msclkid|mc_eid|_ga)$/i;
@@ -169,11 +170,24 @@ export function createGateway(opts) {
     res.end(method === 'HEAD' ? undefined : e.html);
   }
 
+  // An app with "tls": true is reached over HTTPS (e.g. WordPress on another server).
+  // The origin certificate is checked against the request's Host unless the app
+  // sets "servername"; "ca" (PEM) trusts a private CA.
+  const client = target => (target.tls ? https : http);
+  const tlsOpts = target =>
+    target.tls
+      ? {
+          ...(target.servername ? { servername: target.servername } : {}),
+          ...(target.ca ? { ca: target.ca } : {}),
+        }
+      : {};
+
   function proxy(target, req, res) {
-    const up = http.request(
+    const up = client(target).request(
       {
         host: target.host,
         port: target.port,
+        ...tlsOpts(target),
         path: req.url,
         method: req.method,
         headers: req.headers,
@@ -183,7 +197,8 @@ export function createGateway(opts) {
         r.pipe(res);
       },
     );
-    up.on('error', () => {
+    up.on('error', err => {
+      log({ t: new Date().toISOString(), host: req.headers.host, upstreamError: err.message });
       if (!res.headersSent) res.writeHead(502);
       res.end('upstream error');
     });
@@ -269,9 +284,10 @@ export function createGateway(opts) {
   server.on('upgrade', (req, socket, head) => {
     const app = apps[(req.headers.host || '').split(':')[0].toLowerCase()];
     if (!app) return socket.destroy();
-    const up = http.request({
+    const up = client(app).request({
       host: app.host,
       port: app.port,
+      ...tlsOpts(app),
       path: req.url,
       method: req.method,
       headers: req.headers,

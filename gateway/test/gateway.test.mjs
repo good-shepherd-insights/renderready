@@ -254,3 +254,59 @@ test('WebSocket upgrades pass through to the app', async () => {
   g.server.close();
   wsOrigin.close();
 });
+
+test('apps with tls: true are proxied over HTTPS', async () => {
+  const { readFileSync } = await import('node:fs');
+  const https = await import('node:https');
+  const fx = f => readFileSync(new URL(`./fixtures/${f}`, import.meta.url));
+  const tlsOrigin = https.createServer(
+    { key: fx('tls-key.pem'), cert: fx('tls-cert.pem') },
+    (req, res) => {
+      res.end(`tls origin ${req.url}`);
+    },
+  );
+  await new Promise(r => tlsOrigin.listen(0, '127.0.0.1', r));
+  const app = {
+    host: '127.0.0.1',
+    port: tlsOrigin.address().port,
+    tls: true,
+    servername: 'localhost',
+    ca: fx('tls-cert.pem'),
+  };
+  const g = createGateway({ renderer: fakeRenderer(ok), apps: { [HOST]: app }, log: () => {} });
+  await new Promise(r => g.server.listen(0, '127.0.0.1', r));
+  const body = await new Promise((resolve, reject) => {
+    http
+      .get(
+        {
+          port: g.server.address().port,
+          path: '/p',
+          headers: { host: HOST, 'user-agent': 'Mozilla/5.0' },
+        },
+        res => {
+          let b = '';
+          res.on('data', c => (b += c));
+          res.on('end', () => resolve(b));
+        },
+      )
+      .on('error', reject);
+  });
+  assert.equal(body, 'tls origin /p');
+  g.server.close();
+  // Without servername the cert is checked against the public Host and refused.
+  const strict = createGateway({
+    renderer: fakeRenderer(ok),
+    apps: { [HOST]: { ...app, servername: undefined } },
+    log: () => {},
+  });
+  await new Promise(r => strict.server.listen(0, '127.0.0.1', r));
+  const code = await new Promise(resolve =>
+    http.get({ port: strict.server.address().port, path: '/', headers: { host: HOST } }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    }),
+  );
+  assert.equal(code, 502);
+  strict.server.close();
+  tlsOrigin.close();
+});
