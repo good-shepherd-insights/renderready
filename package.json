@@ -1,6 +1,6 @@
 {
   "name": "renderready",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "description": "Prerender any JavaScript web page to static HTML. A modern, Playwright-powered prerender server you can start in one line.",
   "keywords": [
     "prerender",
@@ -21,12 +21,12 @@
   "author": "Luka Pozega",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lukapozega/renderready.git"
+    "url": "git+https://github.com/good-shepherd-insights/renderready.git"
   },
   "bugs": {
-    "url": "https://github.com/lukapozega/renderready/issues"
+    "url": "https://github.com/good-shepherd-insights/renderready/issues"
   },
-  "homepage": "https://github.com/lukapozega/renderready#readme",
+  "homepage": "https://github.com/good-shepherd-insights/renderready#readme",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.cjs",
