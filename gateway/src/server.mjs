@@ -6,7 +6,11 @@ import { parseApps } from './apps.mjs';
 
 const env = process.env;
 const num = (k, d) => (env[k] === undefined ? d : Number(env[k]));
-const apps = parseApps(JSON.parse(readFileSync(env.APPS_FILE || '/config/apps.json', 'utf8')));
+// APPS_JSON (the list inline) is for hosts with no file to mount, such as a
+// Cloudflare Container; otherwise APPS_FILE.
+const apps = parseApps(
+  JSON.parse(env.APPS_JSON || readFileSync(env.APPS_FILE || '/config/apps.json', 'utf8')),
+);
 
 const renderer = createRenderer({
   allowedDomains: Object.keys(apps),
