@@ -1,9 +1,12 @@
 # renderready
 
-[![npm](https://img.shields.io/npm/v/renderready?logo=npm)](https://www.npmjs.com/package/renderready)
-[![CI](https://github.com/lukapozega/renderready/actions/workflows/ci.yml/badge.svg)](https://github.com/lukapozega/renderready/actions/workflows/ci.yml)
-[![node](https://img.shields.io/node/v/renderready)](https://nodejs.org)
-[![license](https://img.shields.io/npm/l/renderready)](./LICENSE)
+[![CI](https://github.com/good-shepherd-insights/renderready/actions/workflows/ci.yml/badge.svg)](https://github.com/good-shepherd-insights/renderready/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+
+> **Good Shepherd Insights fork** of [lukapozega/renderready](https://github.com/lukapozega/renderready),
+> from 2.0.0 on with production defaults (bounded renders, render cache, 503 on timeout). The npm
+> name `renderready` belongs to upstream, so this fork ships as GitHub release tarballs under the
+> same package name.
 
 Prerender any JavaScript web page to static HTML. Send it a URL over HTTP, get back the fully
 rendered DOM — no `<script>` tags, correct status codes, ready for crawlers.
@@ -12,7 +15,7 @@ Built on Playwright and headless Chromium. Two runtime dependencies — `playwri
 `fastify` — and no database, no queue broker, no cloud service.
 
 ```bash
-npm install renderready
+npm install https://github.com/good-shepherd-insights/renderready/releases/download/v2.0.0/renderready-2.0.0.tgz
 npx playwright install chromium
 ```
 
