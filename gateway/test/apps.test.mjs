@@ -11,7 +11,12 @@ test('gsi-edge customers.json: renderReady sites only, origin parsed', () => {
   const apps = parseApps({
     customers: [
       { hostname: 'R780.example.com', origin: 'http://127.0.0.1:8504', renderReady: true },
-      { hostname: 'wp.example.com', origin: 'https://origin.example.com', renderReady: true, ttlS: 600 },
+      {
+        hostname: 'wp.example.com',
+        origin: 'https://origin.example.com',
+        renderReady: true,
+        ttlS: 600,
+      },
       { hostname: 'plain.example.com', origin: 'http://127.0.0.1:9000', renderReady: false },
     ],
   });
