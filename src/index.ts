@@ -36,7 +36,13 @@ export { createServer, start } from './server/createServer.js';
 export type { RenderReadyServer, ServerOptions } from './server/createServer.js';
 
 export { createRenderer } from './render/renderer.js';
-export type { Renderer, RendererOptions, RenderOptions, RenderResult } from './render/renderer.js';
+export type {
+  Renderer,
+  RendererOptions,
+  RenderLoad,
+  RenderOptions,
+  RenderResult,
+} from './render/renderer.js';
 
 // ------------------------------------------------------------------ configuring
 
@@ -76,6 +82,7 @@ export {
   InvalidUrlError,
   isRenderReadyError,
   RenderError,
+  RenderQueueFullError,
   RenderReadyError,
   UrlNotAllowedError,
 } from './errors.js';

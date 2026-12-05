@@ -71,8 +71,8 @@ export interface BrowserManager {
  * browser rather than failing immediately, bounded by `relaunchWaitMs`.
  *
  * There is deliberately no concurrency limit here: `inFlight` exists only so a
- * recycle can drain before killing the process. Back-pressure is the caller's
- * responsibility.
+ * recycle can drain before killing the process. Back-pressure lives one layer up,
+ * in the renderer (`maxConcurrentRenders` / `maxQueuedRenders`).
  */
 export function createBrowserManager(options: BrowserManagerOptions): BrowserManager {
   const { config, logger, availability, onFatal } = options;
