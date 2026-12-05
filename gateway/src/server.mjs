@@ -1,0 +1,47 @@
+// Entry point: reads env + apps file, starts renderer and gateway.
+import { readFileSync } from 'node:fs';
+import { createRenderer } from 'renderready';
+import { createGateway } from './gateway.mjs';
+import { parseApps } from './apps.mjs';
+
+const env = process.env;
+const num = (k, d) => (env[k] === undefined ? d : Number(env[k]));
+const apps = parseApps(JSON.parse(readFileSync(env.APPS_FILE || '/config/apps.json', 'utf8')));
+
+const renderer = createRenderer({
+  allowedDomains: Object.keys(apps),
+  waitAfterLastRequest: num('WAIT_AFTER_LAST_REQUEST', 2000),
+  pageLoadTimeout: num('PAGE_LOAD_TIMEOUT', 20000),
+  recycleAfterRenders: num('RECYCLE_AFTER_RENDERS', 300),
+  logLevel: env.LOG_LEVEL || 'warn',
+  ...(env.CHROME_PATH ? { chromePath: env.CHROME_PATH } : {}),
+  onFatal: err => {
+    console.error('FATAL browser launch', err);
+    process.exit(1);
+  },
+});
+await renderer.start();
+
+const { server } = createGateway({
+  renderer,
+  apps,
+  ...(env.CRAWLER_REGEX ? { crawlerRegex: env.CRAWLER_REGEX } : {}),
+  cacheMaxBytes: num('CACHE_MAX_MB', 64) * 1024 * 1024,
+  defaultTtlS: num('CACHE_TTL_S', 6 * 3600),
+  maxConcurrent: num('MAX_CONCURRENT_RENDERS', 2),
+  maxQueue: num('MAX_QUEUE', 50),
+  missesPerIpPerMin: num('MISSES_PER_IP_PER_MIN', 10),
+});
+const port = num('PORT', 8610);
+const host = env.HOST || '127.0.0.1';
+server.listen(port, host, () =>
+  console.log(JSON.stringify({ msg: 'listening', host, port, apps: Object.keys(apps) })),
+);
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    server.close();
+    renderer.stop().finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 10000).unref();
+  });
+}

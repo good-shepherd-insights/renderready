@@ -1,0 +1,23 @@
+// Loads the site list. Accepts either the gateway's own map
+//   { "<public host>": { host, port, tls?, servername?, ca?, ttlS? } }
+// or gsi-edge's customers.json
+//   { "customers": [{ hostname, origin: "scheme://host[:port]", renderReady, ... }] }
+// so one file can drive both services. From customers.json only renderReady
+// sites are loaded: the gateway is the crawler path for those and nothing else.
+export function parseApps(json) {
+  if (!Array.isArray(json.customers)) return json;
+  const apps = {};
+  for (const c of json.customers) {
+    if (!c.renderReady) continue;
+    const u = new URL(c.origin);
+    const tls = u.protocol === 'https:';
+    apps[c.hostname.toLowerCase()] = {
+      host: u.hostname,
+      port: Number(u.port) || (tls ? 443 : 80),
+      ...(tls ? { tls: true } : {}),
+      ...(c.servername ? { servername: c.servername } : {}),
+      ...(c.ttlS ? { ttlS: c.ttlS } : {}),
+    };
+  }
+  return apps;
+}
