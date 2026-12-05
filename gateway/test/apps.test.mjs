@@ -1,0 +1,22 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseApps } from '../src/apps.mjs';
+
+test('gateway map passes through unchanged', () => {
+  const m = { 'a.test': { host: '127.0.0.1', port: 8504 } };
+  assert.equal(parseApps(m), m);
+});
+
+test('gsi-edge customers.json: renderReady sites only, origin parsed', () => {
+  const apps = parseApps({
+    customers: [
+      { hostname: 'R780.example.com', origin: 'http://127.0.0.1:8504', renderReady: true },
+      { hostname: 'wp.example.com', origin: 'https://origin.example.com', renderReady: true, ttlS: 600 },
+      { hostname: 'plain.example.com', origin: 'http://127.0.0.1:9000', renderReady: false },
+    ],
+  });
+  assert.deepEqual(apps, {
+    'r780.example.com': { host: '127.0.0.1', port: 8504 },
+    'wp.example.com': { host: 'origin.example.com', port: 443, tls: true, ttlS: 600 },
+  });
+});

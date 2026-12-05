@@ -2,6 +2,7 @@ services:
   gateway:
     build: .
     image: renderready-gateway:local
+    container_name: renderready-gateway
     # Host networking: binds 127.0.0.1 only (cloudflared on this host is the sole
     # ingress) and reaches apps on host loopback ports without extra plumbing.
     network_mode: host
@@ -15,7 +16,9 @@ services:
       CACHE_MAX_MB: '64'
       CACHE_TTL_S: '21600'
     volumes:
-      - ./apps.json:/config/apps.json:ro
+      # Its own apps.json when run alone; gsi-edge points this at its
+      # customers.json so one site list drives both services.
+      - ${GATEWAY_APPS_FILE:-./apps.json}:/config/apps.json:ro
     read_only: true
     tmpfs:
       - /tmp:size=256m

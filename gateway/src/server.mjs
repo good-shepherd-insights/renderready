@@ -2,10 +2,11 @@
 import { readFileSync } from 'node:fs';
 import { createRenderer } from 'renderready';
 import { createGateway } from './gateway.mjs';
+import { parseApps } from './apps.mjs';
 
 const env = process.env;
 const num = (k, d) => (env[k] === undefined ? d : Number(env[k]));
-const apps = JSON.parse(readFileSync(env.APPS_FILE || '/config/apps.json', 'utf8'));
+const apps = parseApps(JSON.parse(readFileSync(env.APPS_FILE || '/config/apps.json', 'utf8')));
 
 const renderer = createRenderer({
   allowedDomains: Object.keys(apps),
