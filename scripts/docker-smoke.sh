@@ -31,9 +31,10 @@ status_of() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
 
 echo "== starting $IMAGE =="
 # A low recycle threshold so a handful of renders forces several browser
-# relaunches, which is what orphans Chromium's child processes.
+# relaunches, which is what orphans Chromium's child processes. The render cache
+# is off: these checks repeat one URL and need every request to reach Chromium.
 docker run -d --name "$NAME" -p "${PORT}:3000" --shm-size=1g \
-  -e RECYCLE_AFTER_RENDERS=2 -e LOG_LEVEL=info "$IMAGE" >/dev/null || {
+  -e RECYCLE_AFTER_RENDERS=2 -e CACHE_MAX_MB=0 -e LOG_LEVEL=info "$IMAGE" >/dev/null || {
   echo "could not start the container"
   exit 1
 }
