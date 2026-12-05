@@ -9,6 +9,8 @@ export function parseApps(json) {
   const apps = {};
   for (const c of json.customers) {
     if (!c.renderReady) continue;
+    // host "cloudflare": rendered by the beacon-edge container, not this gateway.
+    if ((c.host ?? 'server') !== 'server') continue;
     const u = new URL(c.origin);
     const tls = u.protocol === 'https:';
     apps[c.hostname.toLowerCase()] = {

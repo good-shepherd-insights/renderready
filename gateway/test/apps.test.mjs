@@ -37,3 +37,14 @@ test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
     },
   });
 });
+
+test('skips sites served by the cloudflare host', () => {
+  const apps = parseApps({
+    customers: [
+      { hostname: 'a.example', origin: 'http://127.0.0.1:1', renderReady: true },
+      { hostname: 'b.example', origin: 'http://127.0.0.1:2', renderReady: true, host: 'server' },
+      { hostname: 'c.example', origin: 'https://c-origin.example', renderReady: true, host: 'cloudflare' },
+    ],
+  });
+  assert.deepEqual(Object.keys(apps).sort(), ['a.example', 'b.example']);
+});
