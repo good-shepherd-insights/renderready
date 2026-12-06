@@ -220,7 +220,7 @@ test('renderUrl overrides where renders are fetched from', async () => {
   close();
 });
 
-test('purge drops one host\'s renders, and only for a non-site Host', async () => {
+test("purge drops one host's renders, and only for a non-site Host", async () => {
   const rr = fakeRenderer(ok);
   const { g, req, close } = await gw(rr);
   await req('/a');

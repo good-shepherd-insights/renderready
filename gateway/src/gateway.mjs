@@ -253,8 +253,13 @@ export function createGateway(opts) {
     if (req.method === 'POST' && req.url.startsWith('/__renderready/purge?') && !appOf(host)) {
       const target = (new URL(req.url, 'http://x').searchParams.get('host') || '').toLowerCase();
       const purged = target ? cache.deleteHost(target) : 0;
-      res.writeHead(target ? 200 : 400, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      return res.end(JSON.stringify(target ? { host: target, purged } : { error: 'host is required' }));
+      res.writeHead(target ? 200 : 400, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+      });
+      return res.end(
+        JSON.stringify(target ? { host: target, purged } : { error: 'host is required' }),
+      );
     }
     const app = appOf(host);
     if (!app) {
