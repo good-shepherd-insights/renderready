@@ -8,11 +8,12 @@ import Fastify, {
 } from 'fastify';
 
 import { resolveConfig } from '../config.js';
-import { errorMessage, isRenderReadyError } from '../errors.js';
+import { errorMessage, isRenderReadyError, RenderQueueFullError } from '../errors.js';
 import type { Logger } from '../logger.js';
 import { createRenderer, type Renderer, type RendererOptions } from '../render/renderer.js';
 import { VERSION } from '../version.js';
 
+import { RenderCache } from './renderCache.js';
 import { renderRequestSchema, type RenderRequest } from './schema.js';
 
 /**
@@ -94,8 +95,11 @@ export function createServer(options: ServerOptions = {}): RenderReadyServer {
     },
   });
 
+  const cache = new RenderCache(config.cache.maxMb * 1024 * 1024, config.cache.ttl * 1000);
+
   const renderContext: RenderContext = {
     renderer,
+    cache,
     logger,
     renderErrorStatusCode: config.render.renderErrorStatusCode,
   };
@@ -114,6 +118,8 @@ export function createServer(options: ServerOptions = {}): RenderReadyServer {
         status: healthy ? 'ok' : 'unavailable',
         version: VERSION,
         browser: stats,
+        renders: renderer.load(),
+        cache: cache.stats(),
       });
   });
 
@@ -195,6 +201,7 @@ export async function start(options: ServerOptions = {}): Promise<RenderReadySer
 
 interface RenderContext {
   renderer: Renderer;
+  cache: RenderCache;
   logger: Logger;
   /** Status for a failure whose HTTP mapping is not intrinsic to the error. */
   renderErrorStatusCode: number;
@@ -203,16 +210,19 @@ interface RenderContext {
 async function handleRender(
   input: RenderRequest,
   reply: FastifyReply,
-  { renderer, logger, renderErrorStatusCode }: RenderContext,
+  { renderer, cache, logger, renderErrorStatusCode }: RenderContext,
 ): Promise<FastifyReply> {
   try {
-    const result = await renderer.render(input.url, {
+    const options = {
       ...(input.width !== undefined ? { width: input.width } : {}),
       ...(input.height !== undefined ? { height: input.height } : {}),
       ...(input.userAgent !== undefined ? { userAgent: input.userAgent } : {}),
       ...(input.followRedirects !== undefined ? { followRedirects: input.followRedirects } : {}),
       ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
-    });
+    };
+    // Every option changes the output, so every option is part of the key.
+    const key = JSON.stringify([input.url.trim(), options]);
+    const { result, hit } = await cache.get(key, () => renderer.render(input.url, options));
 
     for (const [name, value] of Object.entries(result.headers)) {
       if (!STRIPPED_RESPONSE_HEADERS.has(name.toLowerCase())) {
@@ -222,9 +232,14 @@ async function handleRender(
 
     reply.header('content-type', 'text/html; charset=utf-8');
     reply.header('x-renderready-render-id', result.renderId);
+    reply.header('x-renderready-cache', hit ? 'hit' : 'miss');
     if (result.timedOut) {
       // Surfaced so a caller can decide not to cache a partial capture.
       reply.header('x-renderready-timed-out', '1');
+    }
+    if (result.statusCode === 503) {
+      // A timed-out render (timeoutStatusCode) is worth retrying, not soon.
+      reply.header('retry-after', '30');
     }
 
     return reply.code(result.statusCode).send(result.html);
@@ -241,7 +256,8 @@ async function handleRender(
     reply.header('x-renderready-error', sanitizeHeaderValue(message));
 
     if (status === 503) {
-      reply.header('retry-after', '1');
+      // A relaunch takes seconds; a full queue needs longer to drain.
+      reply.header('retry-after', error instanceof RenderQueueFullError ? '30' : '1');
     }
 
     return reply.code(status).send({
