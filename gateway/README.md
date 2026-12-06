@@ -26,6 +26,8 @@ It runs on its own (cloudflared → renderready → site) or behind Accelerate.
 
 Every rendered response carries `Vary: User-Agent`. Status and `Location` are preserved.
 Health and counters: `GET /__renderready/health` with a Host not in `apps.json`.
+Drop a site's rendered pages: `POST /__renderready/purge?host=<site>`, also with a Host
+not in `apps.json` (so a request for a site never reaches it); returns `{host, purged}`.
 
 ## Apps
 

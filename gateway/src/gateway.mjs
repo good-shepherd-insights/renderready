@@ -68,6 +68,17 @@ class Lru {
       this.bytes -= e.size;
     }
   }
+  // Every entry of one host (keys are host + path); returns how many.
+  deleteHost(host) {
+    let n = 0;
+    for (const k of [...this.map.keys()]) {
+      if (k.startsWith(host + '/')) {
+        this.delete(k);
+        n++;
+      }
+    }
+    return n;
+  }
 }
 
 export function createGateway(opts) {
@@ -235,6 +246,15 @@ export function createGateway(opts) {
           browser: renderer.stats(),
         }),
       );
+    }
+    // Drop a site's rendered pages (the operator calls this on purge and
+    // remove). Like health, only for a Host that is not a site, so a request
+    // for a site can never reach it.
+    if (req.method === 'POST' && req.url.startsWith('/__renderready/purge?') && !appOf(host)) {
+      const target = (new URL(req.url, 'http://x').searchParams.get('host') || '').toLowerCase();
+      const purged = target ? cache.deleteHost(target) : 0;
+      res.writeHead(target ? 200 : 400, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      return res.end(JSON.stringify(target ? { host: target, purged } : { error: 'host is required' }));
     }
     const app = appOf(host);
     if (!app) {

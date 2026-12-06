@@ -220,6 +220,32 @@ test('renderUrl overrides where renders are fetched from', async () => {
   close();
 });
 
+test('purge drops one host\'s renders, and only for a non-site Host', async () => {
+  const rr = fakeRenderer(ok);
+  const { g, req, close } = await gw(rr);
+  await req('/a');
+  await req('/b');
+  const viaSite = await req('/__renderready/purge?host=' + HOST, { method: 'POST' });
+  assert.equal(viaSite.status, 200); // proxied to the app, cache untouched
+  assert.equal(viaSite.body, 'origin POST /__renderready/purge?host=' + HOST);
+  const port = g.server.address().port;
+  const purge = q =>
+    new Promise((resolve, reject) => {
+      const r = http.request({ port, path: '/__renderready/purge' + q, method: 'POST' }, res => {
+        let body = '';
+        res.on('data', c => (body += c));
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      });
+      r.on('error', reject);
+      r.end();
+    });
+  assert.deepEqual(JSON.parse((await purge('?host=' + HOST)).body), { host: HOST, purged: 2 });
+  assert.equal((await purge('?x=1')).status, 400);
+  assert.equal((await req('/a')).headers['x-prerender-cache'], 'miss');
+  assert.equal(rr.calls.length, 3);
+  close();
+});
+
 test('normalizePath and verifyGoogle', async () => {
   assert.equal(normalizePath('/p?b=2&gclid=1&a=1'), '/p?a=1&b=2');
   const res = (names, addr) => ({
