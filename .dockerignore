@@ -14,3 +14,6 @@ scripts
 Dockerfile
 .dockerignore
 docker-compose.yml
+**/node_modules
+gateway/apps.json
+gateway/test

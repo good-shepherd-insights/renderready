@@ -1,7 +1,7 @@
 import { chromium } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { InvalidUrlError, UrlNotAllowedError } from '../../src/errors.js';
+import { InvalidUrlError, RenderQueueFullError, UrlNotAllowedError } from '../../src/errors.js';
 import type { Hooks } from '../../src/hooks.js';
 import { noopLogger } from '../../src/logger.js';
 import { createRenderer, type Renderer } from '../../src/render/renderer.js';
@@ -188,6 +188,50 @@ describe('createRenderer', () => {
     expect(active.stats()).toMatchObject({ ready: true, renderCount: 0 });
   });
 
+  describe('concurrency', () => {
+    // A page that never settles holds its slot for the whole pageLoadTimeout.
+    const slow = { pageLoadTimeout: 100, pageDoneCheckInterval: 10 };
+
+    it('queues renders past maxConcurrentRenders and runs them in turn', async () => {
+      script.neverReady = true;
+      const active = await startRenderer({ ...slow, maxConcurrentRenders: 1, maxQueuedRenders: 1 });
+
+      const first = active.render('https://example.test/1');
+      const second = active.render('https://example.test/2');
+      await Promise.resolve();
+
+      expect(active.load()).toEqual({ active: 1, queued: 1 });
+      const results = await Promise.all([first, second]);
+      expect(results.map(r => r.timedOut)).toEqual([true, true]);
+      expect(active.load()).toEqual({ active: 0, queued: 0 });
+    });
+
+    it('refuses at once with RenderQueueFullError when the queue is full', async () => {
+      script.neverReady = true;
+      const active = await startRenderer({ ...slow, maxConcurrentRenders: 1, maxQueuedRenders: 0 });
+
+      const first = active.render('https://example.test/1');
+      await expect(active.render('https://example.test/2')).rejects.toThrow(RenderQueueFullError);
+      await first;
+    });
+
+    it('releases the slot when a render fails', async () => {
+      script.gotoError = new Error('net::ERR_CONNECTION_REFUSED');
+      const active = await startRenderer({ maxConcurrentRenders: 1, maxQueuedRenders: 0 });
+
+      await active.render('https://example.test/').catch(() => {});
+
+      expect(active.load()).toEqual({ active: 0, queued: 0 });
+    });
+
+    it('does not spend a queue place on an invalid URL', async () => {
+      const active = await startRenderer({ maxConcurrentRenders: 1, maxQueuedRenders: 0 });
+
+      await expect(active.render('not-a-url')).rejects.toThrow(InvalidUrlError);
+      expect(active.load()).toEqual({ active: 0, queued: 0 });
+    });
+  });
+
   describe('per-request options', () => {
     it('uses the configured viewport by default', async () => {
       const active = await startRenderer();
@@ -283,12 +327,27 @@ describe('createRenderer', () => {
     it('keeps the origin status on timeout when no timeoutStatusCode is set', async () => {
       script.neverReady = true;
       script.status = 200;
-      const active = await startRenderer({ pageLoadTimeout: 30, pageDoneCheckInterval: 10 });
+      const active = await startRenderer({
+        pageLoadTimeout: 30,
+        pageDoneCheckInterval: 10,
+        timeoutStatusCode: null,
+      });
 
       const result = await active.render('https://example.test/');
 
       expect(result.timedOut).toBe(true);
       expect(result.statusCode).toBe(200);
+    });
+
+    it('reports 503 on timeout by default, so crawlers retry', async () => {
+      script.neverReady = true;
+      script.status = 200;
+      const active = await startRenderer({ pageLoadTimeout: 30, pageDoneCheckInterval: 10 });
+
+      const result = await active.render('https://example.test/');
+
+      expect(result.timedOut).toBe(true);
+      expect(result.statusCode).toBe(503);
     });
 
     // The app knows its own routing better than the timeout heuristic does.

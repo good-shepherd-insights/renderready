@@ -1,0 +1,18 @@
+{
+  "name": "renderready-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "renderready gateway: prerendered HTML for search and AI crawlers, with cache, render queue and Googlebot verification",
+  "main": "src/server.mjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "renderready": "file:.."
+  }
+}

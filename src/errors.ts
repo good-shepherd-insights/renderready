@@ -14,6 +14,7 @@ export type RenderReadyErrorCode =
   | 'INVALID_URL'
   | 'URL_NOT_ALLOWED'
   | 'BROWSER_UNAVAILABLE'
+  | 'RENDER_QUEUE_FULL'
   | 'BROWSER_LAUNCH_FAILED'
   | 'RENDER_FAILED';
 
@@ -66,6 +67,17 @@ export class BrowserUnavailableError extends RenderReadyError {
     super(message, { ...options, statusCode: 503 });
   }
   readonly code = 'BROWSER_UNAVAILABLE' as const;
+}
+
+/**
+ * `maxConcurrentRenders` renders are running and `maxQueuedRenders` more are
+ * waiting. Refused at once rather than queued without bound; retry later.
+ */
+export class RenderQueueFullError extends RenderReadyError {
+  constructor(message: string) {
+    super(message, { statusCode: 503 });
+  }
+  readonly code = 'RENDER_QUEUE_FULL' as const;
 }
 
 /**

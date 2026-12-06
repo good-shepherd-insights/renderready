@@ -74,12 +74,13 @@ describe('readiness', () => {
     expect(result.timedOut).toBe(false);
   });
 
-  // A timeout is not an error: partial content beats nothing.
+  // A timeout is not an error: the partial content is returned, but as a 503 so a
+  // crawler retries rather than indexing it.
   it('captures partial content when the flag never turns true', async () => {
     const result = await renderer.render(`${origin.url}/never-ready`, { timeout: 1_000 });
 
     expect(result.timedOut).toBe(true);
-    expect(result.statusCode).toBe(200);
+    expect(result.statusCode).toBe(503);
     expect(result.html).toContain('partial content');
   });
 });

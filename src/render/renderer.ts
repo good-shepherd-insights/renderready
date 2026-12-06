@@ -11,7 +11,7 @@ import {
 import { renderPage } from '../browser/renderPage.js';
 import { resolveConfig, type RenderReadyConfig, type RenderReadyOptions } from '../config.js';
 import type { BrowserLaunchError } from '../errors.js';
-import { errorMessage } from '../errors.js';
+import { errorMessage, RenderQueueFullError } from '../errors.js';
 import type { Hooks, RenderedContext, RenderRequestContext } from '../hooks.js';
 import { createConsoleLogger, type Logger } from '../logger.js';
 
@@ -41,6 +41,11 @@ export interface RenderResult {
   durationMs: number;
 }
 
+export interface RenderLoad {
+  active: number;
+  queued: number;
+}
+
 export interface RendererOptions extends RenderReadyOptions {
   hooks?: Hooks;
   availability?: AvailabilityHooks;
@@ -54,6 +59,8 @@ export interface Renderer {
   render(url: string, options?: RenderOptions): Promise<RenderResult>;
   isReady(): boolean;
   stats(): BrowserStats;
+  /** Renders running now, and renders waiting for a slot. */
+  load(): RenderLoad;
   readonly config: RenderReadyConfig;
   readonly logger: Logger;
 }
@@ -77,14 +84,52 @@ export function createRenderer(options: RendererOptions = {}): Renderer {
     ...(options.onFatal ? { onFatal: options.onFatal } : {}),
   });
 
+  // Back-pressure. The browser manager deliberately has none, so without this
+  // every concurrent request opens its own browser context until memory runs out.
+  let active = 0;
+  const waiting: (() => void)[] = [];
+
+  async function acquire(): Promise<void> {
+    if (active < config.render.maxConcurrentRenders) {
+      active++;
+      return;
+    }
+    if (waiting.length >= config.render.maxQueuedRenders) {
+      throw new RenderQueueFullError(
+        `Render queue full: ${active} rendering, ${waiting.length} waiting`,
+      );
+    }
+    // The slot is handed over by release(), so `active` is not incremented here.
+    await new Promise<void>(resolve => waiting.push(resolve));
+  }
+
+  function release(): void {
+    const next = waiting.shift();
+    if (next) {
+      next();
+    } else {
+      active--;
+    }
+  }
+
   async function render(rawUrl: string, renderOptions: RenderOptions = {}): Promise<RenderResult> {
+    // Validation before anything expensive: a bad URL should never cost a page,
+    // or a place in the queue.
+    const url = normalizeUrl(rawUrl);
+    assertDomainAllowed(url, config.access);
+
+    await acquire();
+    try {
+      return await renderAcquired(url, renderOptions);
+    } finally {
+      release();
+    }
+  }
+
+  async function renderAcquired(url: string, renderOptions: RenderOptions): Promise<RenderResult> {
     const startedAt = new Date();
     const startedMs = Date.now();
     const renderId = randomUUID();
-
-    // Validation before anything expensive: a bad URL should never cost a page.
-    const url = normalizeUrl(rawUrl);
-    assertDomainAllowed(url, config.access);
 
     const requestContext: RenderRequestContext = { url, renderId, startedAt };
 
@@ -206,6 +251,7 @@ export function createRenderer(options: RendererOptions = {}): Renderer {
     render,
     isReady: () => browser.isReady(),
     stats: () => browser.stats(),
+    load: () => ({ active, queued: waiting.length }),
     config,
     logger,
   };
