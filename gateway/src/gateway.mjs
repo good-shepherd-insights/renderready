@@ -9,11 +9,11 @@ import { appFor } from './apps.mjs';
 import { Lru } from './store.mjs';
 
 const TRACKING = /^(utm_[a-z]+|gclid|fbclid|msclkid|mc_eid|_ga)$/i;
+const PASS_HEADERS = ['location', 'x-robots-tag', 'content-language', 'link'];
 // Standalone defaults, used only without Beacon (whose rules/rules.json sets
 // each site's renderPolicy and sends X-Beacon-Crawler-Verify):
 // statuses kept, each for CACHE_TTL_S, for a site without a renderPolicy;
 const DEFAULT_KEPT = [200, 301, 302, 404, 410];
-const PASS_HEADERS = ['location', 'x-robots-tag', 'content-language', 'link'];
 // and how a Googlebot claim is verified when no front door says so
 // (developers.google.com/search/docs/crawling-indexing/verifying-googlebot).
 const GOOGLE_VERIFY = 'rdns googlebot.com google.com googleusercontent.com';
