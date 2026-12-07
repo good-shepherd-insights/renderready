@@ -10,7 +10,7 @@ test('gateway map passes through unchanged', () => {
   assert.equal(parseApps(m), m);
 });
 
-test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
+test('Accelerate sites.json: renderReady sites only, origin and renderPolicy parsed', () => {
   const apps = parseApps({
     customers: [
       { hostname: 'R780.example.com', origin: 'http://127.0.0.1:8504', renderReady: true },
@@ -18,7 +18,7 @@ test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
         hostname: 'wp.example.com',
         origin: 'https://origin.example.com',
         renderReady: true,
-        ttlS: 600,
+        renderPolicy: { keep: { 200: 600, 301: 60 }, stale_seconds: 120 },
       },
       { hostname: 'plain.example.com', origin: 'http://127.0.0.1:9000', renderReady: false },
       {
@@ -31,7 +31,12 @@ test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
   });
   assert.deepEqual(apps, {
     'r780.example.com': { host: '127.0.0.1', port: 8504 },
-    'wp.example.com': { host: 'origin.example.com', port: 443, tls: true, ttlS: 600 },
+    'wp.example.com': {
+      host: 'origin.example.com',
+      port: 443,
+      tls: true,
+      policy: { keep: { 200: 600, 301: 60 }, staleS: 120 },
+    },
     'moved.example.com': {
       host: 'origin.host.net',
       port: 443,

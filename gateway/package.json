@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "renderready gateway: prerendered HTML for search and AI crawlers, with cache, render queue and Googlebot verification",
+  "description": "renderready gateway: prerendered HTML for search and AI crawlers, with cache, render queue and crawler verification",
   "main": "src/server.mjs",
   "engines": {
     "node": ">=22.12.0"

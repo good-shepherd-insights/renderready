@@ -1,16 +1,19 @@
 // Crawler/human gateway with an in-process renderready renderer.
 // Humans and WebSockets go straight to the app. Crawler GET/HEAD requests get
-// prerendered HTML for the exact path asked for, from a bounded LRU cache.
+// prerendered HTML for the exact path asked for, from a bounded render store.
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns/promises';
+import { timingSafeEqual } from 'node:crypto';
 import { appFor } from './apps.mjs';
+import { Lru } from './store.mjs';
 
 const TRACKING = /^(utm_[a-z]+|gclid|fbclid|msclkid|mc_eid|_ga)$/i;
-const CACHEABLE = new Set([200, 301, 302, 404, 410]);
+// Statuses kept by the default render policy (sites without their own).
+const DEFAULT_KEPT = [200, 301, 302, 404, 410];
 const PASS_HEADERS = ['location', 'x-robots-tag', 'content-language', 'link'];
 // Google's documented crawler hostnames: developers.google.com/search/docs/crawling-indexing/verifying-googlebot
-const GOOGLE_RDNS = /\.(googlebot|google|googleusercontent)\.com$/i;
+const GOOGLE_VERIFY = 'rdns googlebot.com google.com googleusercontent.com';
 
 export function normalizePath(rawUrl) {
   const u = new URL(rawUrl, 'http://x');
@@ -21,11 +24,17 @@ export function normalizePath(rawUrl) {
   return u.pathname + (qs ? `?${qs}` : '');
 }
 
-export async function verifyGoogle(ip, resolver = dns) {
+// Reverse+forward DNS: `ip` reverses to a name equal to one of `suffixes` or
+// ending in `.<suffix>`, and that name resolves back to `ip`.
+export async function verifyRdns(ip, suffixes, resolver = dns) {
+  const ours = name => {
+    const n = name.toLowerCase().replace(/\.$/, '');
+    return suffixes.some(s => n === s.toLowerCase() || n.endsWith('.' + s.toLowerCase()));
+  };
   try {
     const names = await resolver.reverse(ip);
     for (const name of names) {
-      if (!GOOGLE_RDNS.test(name)) continue;
+      if (!ours(name)) continue;
       const fwd = await resolver.lookup(name, { all: true });
       if (fwd.some(a => a.address === ip)) return true;
     }
@@ -35,64 +44,21 @@ export async function verifyGoogle(ip, resolver = dns) {
   return false;
 }
 
-class Lru {
-  constructor(maxBytes) {
-    this.max = maxBytes;
-    this.bytes = 0;
-    this.map = new Map();
-  }
-  get(k) {
-    const e = this.map.get(k);
-    if (e) {
-      this.map.delete(k);
-      this.map.set(k, e);
-    }
-    return e;
-  }
-  set(k, e) {
-    this.delete(k);
-    e.size = Buffer.byteLength(e.html) + 256;
-    if (e.size > this.max) return;
-    this.map.set(k, e);
-    this.bytes += e.size;
-    for (const [old, v] of this.map) {
-      if (this.bytes <= this.max) break;
-      this.map.delete(old);
-      this.bytes -= v.size;
-    }
-  }
-  delete(k) {
-    const e = this.map.get(k);
-    if (e) {
-      this.map.delete(k);
-      this.bytes -= e.size;
-    }
-  }
-  // Every entry of one host (keys are host + path); returns how many.
-  deleteHost(host) {
-    let n = 0;
-    for (const k of [...this.map.keys()]) {
-      if (k.startsWith(host + '/')) {
-        this.delete(k);
-        n++;
-      }
-    }
-    return n;
-  }
-}
-
 export function createGateway(opts) {
   const {
     renderer,
     apps,
     log = o => console.log(JSON.stringify(o)),
     crawlerRegex = 'googlebot|bingbot|duckduckbot|baiduspider|yandexbot|slurp|facebookexternalhit|twitterbot|linkedinbot|slackbot|discordbot|whatsapp|telegrambot|applebot|gptbot|claudebot|perplexitybot|bot|spider|crawler',
-    cacheMaxBytes = 64 << 20,
+    // Rendered pages: an Lru (memory) or a DiskStore (store.mjs), same interface.
+    store = new Lru(64 << 20),
     defaultTtlS = 6 * 3600,
     maxConcurrent = 2,
     maxQueue = 50,
     missesPerIpPerMin = 10,
-    verify = verifyGoogle,
+    verify = verifyRdns,
+    // When set, purge and render require header X-Beacon-Internal equal to it.
+    internalSecret,
     now = Date.now,
     // Renders fetch the public URL by default, so the page renders exactly as a
     // visitor sees it. Override to render a site that is not public yet.
@@ -102,20 +68,28 @@ export function createGateway(opts) {
   // changes) or a fixed `{ host: app }` map.
   const appOf = typeof apps === 'function' ? apps : host => appFor(apps, host);
   const CRAWLER = new RegExp(crawlerRegex, 'i');
-  const cache = new Lru(cacheMaxBytes);
+  // A site's render policy: `keep` maps a status to seconds kept (statuses not
+  // listed are never kept); then `staleS` seconds served stale while re-rendering.
+  const defaultPolicy = {
+    keep: Object.fromEntries(DEFAULT_KEPT.map(s => [s, defaultTtlS])),
+    staleS: defaultTtlS,
+  };
+  const policyOf = app => app.policy ?? defaultPolicy;
   const inflight = new Map(); // key -> Promise (single-flight)
-  const verified = new Map(); // ip -> {ok, exp}
+  const verified = new Map(); // ip + spec -> {ok, exp}
   const misses = new Map(); // ip -> {n, reset}
   let active = 0;
-  const waiting = [];
+  const waiting = []; // crawler renders only: scheduled renders never wait
   const stats = { hits: 0, stale: 0, misses: 0, renders: 0, timeouts: 0, rejected: 0 };
 
-  function slot() {
-    if (active < maxConcurrent) {
+  // A scheduled render starts only if a slot is still free after it takes one,
+  // so crawlers always have a slot or a place in the queue.
+  function slot(scheduled) {
+    if (active + (scheduled ? 1 : 0) < maxConcurrent) {
       active++;
       return Promise.resolve();
     }
-    if (waiting.length >= maxQueue) return null;
+    if (scheduled || waiting.length >= maxQueue) return null;
     return new Promise(r => waiting.push(r));
   }
   function release() {
@@ -124,16 +98,16 @@ export function createGateway(opts) {
     else active--;
   }
 
-  function render(key, url, ttlS) {
+  function render(key, url, policy, scheduled = false) {
     if (inflight.has(key)) return inflight.get(key);
-    const s = slot();
+    const s = slot(scheduled);
     if (!s) {
       stats.rejected++;
       return Promise.resolve({ busy: true });
     }
     const p = s
       .then(() => renderer.render(url))
-      .then(r => {
+      .then(async r => {
         stats.renders++;
         if (r.timedOut) {
           stats.timeouts++;
@@ -141,14 +115,16 @@ export function createGateway(opts) {
         }
         const headers = {};
         for (const h of PASS_HEADERS) if (r.headers?.[h]) headers[h] = r.headers[h];
-        const entry = {
-          status: r.statusCode,
-          headers,
-          html: r.html,
-          exp: now() + ttlS * 1000,
-          ms: r.durationMs,
-        };
-        if (CACHEABLE.has(entry.status)) cache.set(key, entry);
+        const entry = { status: r.statusCode, headers, html: r.html, ms: r.durationMs };
+        const keepS = policy.keep[entry.status];
+        if (keepS) {
+          entry.exp = now() + keepS * 1000;
+          try {
+            await store.set(key, entry);
+          } catch (err) {
+            log({ t: new Date().toISOString(), key, storeError: err.message });
+          }
+        }
         return entry;
       })
       .catch(err => ({ error: true, message: String(err?.message || err) }))
@@ -160,12 +136,16 @@ export function createGateway(opts) {
     return p;
   }
 
-  async function allowRender(ua, ip) {
-    if (/googlebot/i.test(ua)) {
-      const v = verified.get(ip);
+  // `spec`: "rdns <suffix>..." verifies the IP by reverse+forward DNS; empty
+  // means no verification, so the per-IP miss limit applies instead.
+  async function allowRender(ip, spec) {
+    if (spec) {
+      const k = `${ip} ${spec}`;
+      const v = verified.get(k);
       if (v && v.exp > now()) return v.ok;
-      const ok = await verify(ip);
-      verified.set(ip, { ok, exp: now() + 24 * 3600e3 });
+      const [method, ...suffixes] = spec.split(/\s+/);
+      const ok = method === 'rdns' && suffixes.length > 0 && (await verify(ip, suffixes));
+      verified.set(k, { ok, exp: now() + 24 * 3600e3 });
       if (verified.size > 10000) verified.delete(verified.keys().next().value);
       return ok;
     }
@@ -188,6 +168,54 @@ export function createGateway(opts) {
     res.end(method === 'HEAD' ? undefined : e.html);
   }
 
+  const authorized = req => {
+    if (!internalSecret) return true;
+    const got = Buffer.from(req.headers['x-beacon-internal'] || '');
+    const want = Buffer.from(internalSecret);
+    return got.length === want.length && timingSafeEqual(got, want);
+  };
+
+  // Health, purge and render: only for a Host that is not a site, so a request
+  // for a site can never reach them.
+  async function internal(req, res) {
+    const u = new URL(req.url, 'http://x');
+    const json = (code, body) => {
+      res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    if (u.pathname === '/__renderready/health')
+      return json(renderer.isReady() ? 200 : 503, {
+        ...stats,
+        cacheEntries: store.size,
+        cacheBytes: store.bytes,
+        active,
+        queued: waiting.length,
+        browser: renderer.stats(),
+      });
+    const op = u.pathname.slice('/__renderready/'.length);
+    if (req.method !== 'POST' || (op !== 'purge' && op !== 'render')) {
+      res.writeHead(404);
+      return res.end('unknown host');
+    }
+    if (!authorized(req)) return json(401, { error: 'X-Beacon-Internal is missing or wrong' });
+    const target = (u.searchParams.get('host') || '').toLowerCase();
+    // Drop a site's rendered pages (the operator calls this on purge and remove).
+    if (op === 'purge')
+      return target
+        ? json(200, { host: target, purged: store.deleteHost(target) })
+        : json(400, { error: 'host is required' });
+    // Render one page now, even if it is fresh (Beacon's scheduler calls this).
+    const rawPath = u.searchParams.get('path');
+    if (!target || !rawPath) return json(400, { error: 'host and path are required' });
+    const app = appOf(target);
+    if (!app) return json(404, { error: 'unknown site' });
+    const path = normalizePath(rawPath);
+    const e = await render(target + path, renderUrl(target, path), policyOf(app), true);
+    if (e.error) return json(502, { error: e.message });
+    if (e.busy) return json(503, { busy: true });
+    json(200, { key: path, status: e.status, ms: e.ms });
+  }
+
   // An app with "tls": true is reached over HTTPS (e.g. WordPress on another server).
   // The origin gets the public Host unless the app sets "hostHeader", and its
   // certificate is checked against that same name unless the app sets
@@ -206,7 +234,8 @@ export function createGateway(opts) {
   const originHeaders = (target, req) =>
     target.hostHeader ? { ...req.headers, host: target.hostHeader } : req.headers;
 
-  function proxy(target, req, res) {
+  // `extra`: headers added to the origin's response.
+  function proxy(target, req, res, extra = {}) {
     const up = client(target).request(
       {
         host: target.host,
@@ -217,7 +246,7 @@ export function createGateway(opts) {
         headers: originHeaders(target, req),
       },
       r => {
-        res.writeHead(r.statusCode, r.headers);
+        res.writeHead(r.statusCode, { ...r.headers, ...extra });
         r.pipe(res);
       },
     );
@@ -231,59 +260,45 @@ export function createGateway(opts) {
 
   const server = http.createServer(async (req, res) => {
     const host = (req.headers.host || '').split(':')[0].toLowerCase();
-    if (req.url === '/__renderready/health' && !appOf(host)) {
-      res.writeHead(renderer.isReady() ? 200 : 503, {
-        'content-type': 'application/json',
-        'cache-control': 'no-store',
-      });
-      return res.end(
-        JSON.stringify({
-          ...stats,
-          cacheEntries: cache.map.size,
-          cacheBytes: cache.bytes,
-          active,
-          queued: waiting.length,
-          browser: renderer.stats(),
-        }),
-      );
-    }
-    // Drop a site's rendered pages (the operator calls this on purge and
-    // remove). Like health, only for a Host that is not a site, so a request
-    // for a site can never reach it.
-    if (req.method === 'POST' && req.url.startsWith('/__renderready/purge?') && !appOf(host)) {
-      const target = (new URL(req.url, 'http://x').searchParams.get('host') || '').toLowerCase();
-      const purged = target ? cache.deleteHost(target) : 0;
-      res.writeHead(target ? 200 : 400, {
-        'content-type': 'application/json',
-        'cache-control': 'no-store',
-      });
-      return res.end(
-        JSON.stringify(target ? { host: target, purged } : { error: 'host is required' }),
-      );
-    }
     const app = appOf(host);
+    if (!app && req.url.startsWith('/__renderready/')) return internal(req, res);
     if (!app) {
       res.writeHead(404);
       return res.end('unknown host');
     }
+    // The front door's contract (it always overwrites these headers):
+    // X-Beacon-Crawler names the crawler, so this is a crawler render (an empty
+    // value: it is not); X-Beacon-Client-IP is the client; X-Beacon-Crawler-Verify
+    // says how to verify it. Without X-Beacon-Crawler the gateway decides alone.
     const ua = req.headers['user-agent'] || '';
+    const crawler = req.headers['x-beacon-crawler'];
     const isCrawler =
       (req.method === 'GET' || req.method === 'HEAD') &&
-      CRAWLER.test(ua) &&
+      (crawler === undefined ? CRAWLER.test(ua) : crawler !== '') &&
       !req.headers['x-renderready'];
     if (!isCrawler) return proxy(app, req, res);
 
     const t0 = now();
     const path = normalizePath(req.url);
     const key = host + path;
-    const ttlS = app.ttlS ?? defaultTtlS;
-    const ip = req.headers['cf-connecting-ip'] || req.socket.remoteAddress;
+    const policy = policyOf(app);
+    const ip =
+      req.headers['x-beacon-client-ip'] ||
+      req.headers['cf-connecting-ip'] ||
+      req.socket.remoteAddress;
+    const verifySpec =
+      crawler === undefined
+        ? /googlebot/i.test(ua)
+          ? GOOGLE_VERIFY
+          : ''
+        : (req.headers['x-beacon-crawler-verify'] || '').trim();
     const done = (cacheState, status, extra = {}) =>
       log({
         t: new Date().toISOString(),
         host,
         path,
         ua: ua.slice(0, 80),
+        crawler,
         ip,
         cache: cacheState,
         status,
@@ -291,29 +306,33 @@ export function createGateway(opts) {
         ...extra,
       });
 
-    const hit = cache.get(key);
+    const hit = await store.get(key);
     if (hit && hit.exp > now()) {
       stats.hits++;
       send(res, req.method, hit, 'hit');
       return done('hit', hit.status);
     }
-    if (hit && hit.exp + ttlS * 1000 > now()) {
-      // stale-while-revalidate, bounded to one extra TTL
+    if (hit && hit.exp + policy.staleS * 1000 > now()) {
       stats.stale++;
       send(res, req.method, hit, 'stale');
-      render(key, renderUrl(host, path), ttlS);
+      render(key, renderUrl(host, path), policy);
       return done('stale', hit.status);
     }
-    if (!(await allowRender(ua, ip))) {
+    if (!(await allowRender(ip, verifySpec))) {
       done('bypass', 'proxied');
-      return proxy(app, req, res);
+      return proxy(app, req, res, { 'x-prerender-cache': 'bypass' });
     }
     stats.misses++;
-    const e = await render(key, renderUrl(host, path), ttlS);
+    const e = await render(key, renderUrl(host, path), policy);
     if (e.busy || e.error) {
-      res.writeHead(503, { 'retry-after': '30', 'cache-control': 'no-store', vary: 'User-Agent' });
+      res.writeHead(503, {
+        'retry-after': '30',
+        'cache-control': 'no-store',
+        vary: 'User-Agent',
+        'x-prerender-cache': 'busy',
+      });
       res.end();
-      return done('miss', 503, e.error ? { error: e.message } : { timedOut: !!e.timedOut });
+      return done('busy', 503, e.error ? { error: e.message } : { timedOut: !!e.timedOut });
     }
     send(res, req.method, e, 'miss');
     done('miss', e.status, { renderMs: e.ms });
@@ -358,5 +377,5 @@ export function createGateway(opts) {
     up.end();
   });
 
-  return { server, stats, cache };
+  return { server, stats, store };
 }
