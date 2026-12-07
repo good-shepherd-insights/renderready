@@ -220,7 +220,14 @@ export function createGateway(opts) {
     // A timeout is the page's own doing: retrying at once would only time out again.
     if (e.timedOut) return json(504, { error: 'render timed out', ms: e.ms });
     if (e.busy) return json(503, { busy: true });
-    json(200, { key: path, status: e.status, ms: e.ms });
+    // ?body=1: the page itself too, for a caller that stores renders itself
+    // (the Cloudflare Worker keeps them in KV, shared by every data center).
+    json(200, {
+      key: path,
+      status: e.status,
+      ms: e.ms,
+      ...(u.searchParams.get('body') === '1' ? { headers: e.headers, html: e.html } : {}),
+    });
   }
 
   // An app with "tls": true is reached over HTTPS (e.g. WordPress on another server).

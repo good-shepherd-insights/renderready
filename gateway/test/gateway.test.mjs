@@ -489,6 +489,19 @@ test('the disk store keeps renders across a restart', async () => {
   second.close();
 });
 
+test('render endpoint: ?body=1 also returns the page and its headers', async () => {
+  const rr = fakeRenderer(async (u, n) => ({ ...ok(u), html: `render ${n}` }));
+  const { internal, close } = await gw(rr, { maxConcurrent: 2 });
+  const plain = await internal(`/__renderready/render?host=${HOST}&path=/p`);
+  assert.equal(plain.json.html, undefined);
+  const r = await internal(`/__renderready/render?host=${HOST}&path=/p&body=1`);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.html, 'render 2');
+  assert.equal(r.json.status, 200);
+  assert.equal(typeof r.json.headers, 'object');
+  await close();
+});
+
 test('render endpoint: renders now even if fresh, stores it, single-flight', async () => {
   let gate = Promise.resolve();
   const rr = fakeRenderer(async (u, n) => {
