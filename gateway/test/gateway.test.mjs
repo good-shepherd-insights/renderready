@@ -519,6 +519,15 @@ test('render endpoint: renders now even if fresh, stores it, single-flight', asy
   close();
 });
 
+test('render endpoint: a timed-out render is 504, not busy', async () => {
+  const rr = fakeRenderer(u => ({ ...ok(u), timedOut: true, durationMs: 20000 }));
+  const { internal, close } = await gw(rr);
+  const r = await internal(`/__renderready/render?host=${HOST}&path=/slow`);
+  assert.equal(r.status, 504);
+  assert.deepEqual(r.json, { error: 'render timed out', ms: 20000 });
+  close();
+});
+
 test('scheduled renders never queue and always leave a crawler slot', async () => {
   let open;
   const gate = new Promise(r => (open = r));

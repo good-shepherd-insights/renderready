@@ -212,6 +212,8 @@ export function createGateway(opts) {
     const path = normalizePath(rawPath);
     const e = await render(target + path, renderUrl(target, path), policyOf(app), true);
     if (e.error) return json(502, { error: e.message });
+    // A timeout is the page's own doing: retrying at once would only time out again.
+    if (e.timedOut) return json(504, { error: 'render timed out', ms: e.ms });
     if (e.busy) return json(503, { busy: true });
     json(200, { key: path, status: e.status, ms: e.ms });
   }
