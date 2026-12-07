@@ -66,7 +66,8 @@ test('skips sites served by the cloudflare host', () => {
 const tick = 20;
 // Wait until the watcher has acted (a CI machine can be slow), at most 3 s.
 const until = async (done, ms = 3000) => {
-  for (const end = Date.now() + ms; !done() && Date.now() < end; ) await new Promise(r => setTimeout(r, tick));
+  for (const end = Date.now() + ms; !done() && Date.now() < end;)
+    await new Promise(r => setTimeout(r, tick));
 };
 const scratch = () => join(mkdtempSync(join(tmpdir(), 'rr-apps-')), 'apps.json');
 // mtime must move for watchFile to notice; force it rather than sleeping a second.

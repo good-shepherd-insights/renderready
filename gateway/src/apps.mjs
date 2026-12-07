@@ -1,4 +1,5 @@
 import { readFileSync, unwatchFile, watchFile } from 'node:fs';
+import { clearTimeout, setTimeout } from 'node:timers';
 
 // Loads the site list. Accepts either the gateway's own map
 //   { "<public host>": { host, port, tls?, servername?, hostHeader?, ca? } }
@@ -69,10 +70,18 @@ export function watchApps(
   load();
   // persistent: false, so the watcher alone never keeps the process alive.
   watchFile(path, { interval, persistent: false }, load);
+  // The watcher takes its first stat up to an interval later, and a change
+  // made before then becomes its baseline and is never reported: read once
+  // more after that first stat.
+  const settle = setTimeout(load, interval * 2);
+  settle.unref();
   return {
     get: host => appFor(apps, host),
     hosts: () => Object.keys(apps),
-    close: () => unwatchFile(path, load),
+    close: () => {
+      clearTimeout(settle);
+      unwatchFile(path, load);
+    },
   };
 }
 
