@@ -33,6 +33,8 @@ COPY gateway/package.json gateway/package-lock.json ./
 RUN npm ci --omit=dev && rm -rf /root/.npm /tmp/*
 COPY gateway/src ./src
 
+# The render store's volume mount point: a new named volume takes this owner.
+RUN mkdir -p /renders && chown node /renders
 USER node
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "src/server.mjs"]
