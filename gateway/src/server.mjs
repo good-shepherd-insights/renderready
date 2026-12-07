@@ -2,9 +2,11 @@
 import { createRenderer } from 'renderready';
 import { createGateway } from './gateway.mjs';
 import { appFor, parseApps, watchApps } from './apps.mjs';
+import { DiskStore, Lru } from './store.mjs';
 
 const env = process.env;
 const num = (k, d) => (env[k] === undefined ? d : Number(env[k]));
+const MB = 1024 * 1024;
 // APPS_JSON (the list inline, fixed) is for hosts with no file to mount, such
 // as a Cloudflare Container; otherwise APPS_FILE, reread when it changes.
 let sites;
@@ -33,11 +35,15 @@ const { server } = createGateway({
   renderer,
   apps: sites.get,
   ...(env.CRAWLER_REGEX ? { crawlerRegex: env.CRAWLER_REGEX } : {}),
-  cacheMaxBytes: num('CACHE_MAX_MB', 64) * 1024 * 1024,
+  // RENDER_STORE_DIR: rendered pages on disk, kept across restarts; else in memory.
+  store: env.RENDER_STORE_DIR
+    ? new DiskStore(env.RENDER_STORE_DIR, num('RENDER_STORE_MB', 2048) * MB)
+    : new Lru(num('CACHE_MAX_MB', 64) * MB),
   defaultTtlS: num('CACHE_TTL_S', 6 * 3600),
   maxConcurrent: num('MAX_CONCURRENT_RENDERS', 2),
   maxQueue: num('MAX_QUEUE', 50),
   missesPerIpPerMin: num('MISSES_PER_IP_PER_MIN', 10),
+  internalSecret: env.INTERNAL_SECRET,
   // RENDER_SCHEME / RENDER_PORT: render `http://<host>:<port><path>` instead of
   // the public `https://<host><path>`, e.g. for a site not yet behind its domain.
   renderUrl: (h, p) =>

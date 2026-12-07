@@ -10,7 +10,7 @@ test('gateway map passes through unchanged', () => {
   assert.equal(parseApps(m), m);
 });
 
-test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
+test('Accelerate sites.json: renderReady sites only, origin and renderPolicy parsed', () => {
   const apps = parseApps({
     customers: [
       { hostname: 'R780.example.com', origin: 'http://127.0.0.1:8504', renderReady: true },
@@ -18,7 +18,7 @@ test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
         hostname: 'wp.example.com',
         origin: 'https://origin.example.com',
         renderReady: true,
-        ttlS: 600,
+        renderPolicy: { keep: { 200: 600, 301: 60 }, stale_seconds: 120 },
       },
       { hostname: 'plain.example.com', origin: 'http://127.0.0.1:9000', renderReady: false },
       {
@@ -31,7 +31,12 @@ test('Accelerate customers.json: renderReady sites only, origin parsed', () => {
   });
   assert.deepEqual(apps, {
     'r780.example.com': { host: '127.0.0.1', port: 8504 },
-    'wp.example.com': { host: 'origin.example.com', port: 443, tls: true, ttlS: 600 },
+    'wp.example.com': {
+      host: 'origin.example.com',
+      port: 443,
+      tls: true,
+      policy: { keep: { 200: 600, 301: 60 }, staleS: 120 },
+    },
     'moved.example.com': {
       host: 'origin.host.net',
       port: 443,
@@ -59,7 +64,11 @@ test('skips sites served by the cloudflare host', () => {
 
 // watchApps: the site list follows the file without a restart.
 const tick = 20;
-const settle = () => new Promise(r => setTimeout(r, tick * 6));
+// Wait until the watcher has acted (a CI machine can be slow), at most 3 s.
+const until = async (done, ms = 3000) => {
+  for (const end = Date.now() + ms; !done() && Date.now() < end;)
+    await new Promise(r => setTimeout(r, tick));
+};
 const scratch = () => join(mkdtempSync(join(tmpdir(), 'rr-apps-')), 'apps.json');
 // mtime must move for watchFile to notice; force it rather than sleeping a second.
 let bump = 0;
@@ -84,11 +93,11 @@ test('watchApps picks up an added and a removed host without restart', async t =
       'b.test': { host: '127.0.0.1', port: 2 },
     }),
   );
-  await settle();
+  await until(() => sites.get('b.test'));
   assert.deepEqual(sites.get('b.test'), { host: '127.0.0.1', port: 2 });
 
   write(f, JSON.stringify({ 'b.test': { host: '127.0.0.1', port: 2 } }));
-  await settle();
+  await until(() => !sites.get('a.test'));
   assert.equal(sites.get('a.test'), undefined);
   assert.deepEqual(sites.hosts(), ['b.test']);
 });
@@ -99,7 +108,8 @@ test('watchApps: missing file is an empty list until it is created', async t => 
   const sites = watchApps(f, { interval: tick, log: o => logs.push(o) });
   t.after(sites.close);
   assert.deepEqual(sites.hosts(), []);
-  await settle();
+  await until(() => logs.some(l => /missing/.test(l.msg)));
+  await new Promise(r => setTimeout(r, tick * 6)); // further polls must not log it again
   assert.equal(logs.filter(l => /missing/.test(l.msg)).length, 1, 'missing is logged once');
 
   write(
@@ -108,7 +118,7 @@ test('watchApps: missing file is an empty list until it is created', async t => 
       customers: [{ hostname: 'c.test', origin: 'http://127.0.0.1:3', renderReady: true }],
     }),
   );
-  await settle();
+  await until(() => sites.get('c.test'));
   assert.deepEqual(sites.get('c.test'), { host: '127.0.0.1', port: 3 });
 });
 
@@ -120,7 +130,7 @@ test('watchApps: bad JSON keeps the previous list', async t => {
   t.after(sites.close);
 
   write(f, '{ "a.test": ');
-  await settle();
+  await until(() => logs.some(l => /invalid/.test(l.msg)));
   assert.deepEqual(sites.get('a.test'), { host: '127.0.0.1', port: 1 });
   assert.ok(logs.some(l => /invalid/.test(l.msg) && l.error));
 });

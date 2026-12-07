@@ -1,11 +1,15 @@
 import { readFileSync, unwatchFile, watchFile } from 'node:fs';
+import { clearTimeout, setTimeout } from 'node:timers';
 
 // Loads the site list. Accepts either the gateway's own map
-//   { "<public host>": { host, port, tls?, servername?, hostHeader?, ca?, ttlS? } }
-// or Accelerate's customers.json
-//   { "customers": [{ hostname, origin: "scheme://host[:port]", renderReady, ... }] }
-// so one file can drive both services. From customers.json only renderReady
+//   { "<public host>": { host, port, tls?, servername?, hostHeader?, ca? } }
+// or Accelerate's sites.json
+//   { "customers": [{ hostname, origin: "scheme://host[:port]", renderReady,
+//                     renderPolicy?: { keep: { "<status>": seconds }, stale_seconds }, ... }] }
+// so one file can drive both services. From sites.json only renderReady
 // sites are loaded: the gateway is the crawler path for those and nothing else.
+// renderPolicy becomes `policy: { keep, staleS }`; without it the gateway's
+// default policy applies.
 export function parseApps(json) {
   if (!Array.isArray(json.customers)) return json;
   const apps = {};
@@ -21,7 +25,9 @@ export function parseApps(json) {
       ...(tls ? { tls: true } : {}),
       ...(c.servername ? { servername: c.servername } : {}),
       ...(c.originHost ? { hostHeader: c.originHost } : {}),
-      ...(c.ttlS ? { ttlS: c.ttlS } : {}),
+      ...(c.renderPolicy
+        ? { policy: { keep: c.renderPolicy.keep ?? {}, staleS: c.renderPolicy.stale_seconds ?? 0 } }
+        : {}),
     };
   }
   return apps;
@@ -64,10 +70,18 @@ export function watchApps(
   load();
   // persistent: false, so the watcher alone never keeps the process alive.
   watchFile(path, { interval, persistent: false }, load);
+  // The watcher takes its first stat up to an interval later, and a change
+  // made before then becomes its baseline and is never reported: read once
+  // more after that first stat.
+  const settle = setTimeout(load, interval * 2);
+  settle.unref();
   return {
     get: host => appFor(apps, host),
     hosts: () => Object.keys(apps),
-    close: () => unwatchFile(path, load),
+    close: () => {
+      clearTimeout(settle);
+      unwatchFile(path, load);
+    },
   };
 }
 
