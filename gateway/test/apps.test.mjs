@@ -64,7 +64,10 @@ test('skips sites served by the cloudflare host', () => {
 
 // watchApps: the site list follows the file without a restart.
 const tick = 20;
-const settle = () => new Promise(r => setTimeout(r, tick * 6));
+// Wait until the watcher has acted (a CI machine can be slow), at most 3 s.
+const until = async (done, ms = 3000) => {
+  for (const end = Date.now() + ms; !done() && Date.now() < end; ) await new Promise(r => setTimeout(r, tick));
+};
 const scratch = () => join(mkdtempSync(join(tmpdir(), 'rr-apps-')), 'apps.json');
 // mtime must move for watchFile to notice; force it rather than sleeping a second.
 let bump = 0;
@@ -89,11 +92,11 @@ test('watchApps picks up an added and a removed host without restart', async t =
       'b.test': { host: '127.0.0.1', port: 2 },
     }),
   );
-  await settle();
+  await until(() => sites.get('b.test'));
   assert.deepEqual(sites.get('b.test'), { host: '127.0.0.1', port: 2 });
 
   write(f, JSON.stringify({ 'b.test': { host: '127.0.0.1', port: 2 } }));
-  await settle();
+  await until(() => !sites.get('a.test'));
   assert.equal(sites.get('a.test'), undefined);
   assert.deepEqual(sites.hosts(), ['b.test']);
 });
@@ -104,7 +107,8 @@ test('watchApps: missing file is an empty list until it is created', async t => 
   const sites = watchApps(f, { interval: tick, log: o => logs.push(o) });
   t.after(sites.close);
   assert.deepEqual(sites.hosts(), []);
-  await settle();
+  await until(() => logs.some(l => /missing/.test(l.msg)));
+  await new Promise(r => setTimeout(r, tick * 6)); // further polls must not log it again
   assert.equal(logs.filter(l => /missing/.test(l.msg)).length, 1, 'missing is logged once');
 
   write(
@@ -113,7 +117,7 @@ test('watchApps: missing file is an empty list until it is created', async t => 
       customers: [{ hostname: 'c.test', origin: 'http://127.0.0.1:3', renderReady: true }],
     }),
   );
-  await settle();
+  await until(() => sites.get('c.test'));
   assert.deepEqual(sites.get('c.test'), { host: '127.0.0.1', port: 3 });
 });
 
@@ -125,7 +129,7 @@ test('watchApps: bad JSON keeps the previous list', async t => {
   t.after(sites.close);
 
   write(f, '{ "a.test": ');
-  await settle();
+  await until(() => logs.some(l => /invalid/.test(l.msg)));
   assert.deepEqual(sites.get('a.test'), { host: '127.0.0.1', port: 1 });
   assert.ok(logs.some(l => /invalid/.test(l.msg) && l.error));
 });
