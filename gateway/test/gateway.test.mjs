@@ -548,7 +548,7 @@ test('scheduled renders never queue and always leave a crawler slot', async () =
   close();
   const one = await gw(fakeRenderer(ok), { maxConcurrent: 1 });
   const r = await one.internal(`/__renderready/render?host=${HOST}&path=/a`);
-  assert.equal(r.status, 503);
+  assert.equal(r.status, 409); // refused outright, so Beacon reports it instead of retrying
   one.close();
 });
 

@@ -9,10 +9,13 @@ import { appFor } from './apps.mjs';
 import { Lru } from './store.mjs';
 
 const TRACKING = /^(utm_[a-z]+|gclid|fbclid|msclkid|mc_eid|_ga)$/i;
-// Statuses kept by the default render policy (sites without their own).
+// Standalone defaults, used only without Beacon (whose rules/rules.json sets
+// each site's renderPolicy and sends X-Beacon-Crawler-Verify):
+// statuses kept, each for CACHE_TTL_S, for a site without a renderPolicy;
 const DEFAULT_KEPT = [200, 301, 302, 404, 410];
 const PASS_HEADERS = ['location', 'x-robots-tag', 'content-language', 'link'];
-// Google's documented crawler hostnames: developers.google.com/search/docs/crawling-indexing/verifying-googlebot
+// and how a Googlebot claim is verified when no front door says so
+// (developers.google.com/search/docs/crawling-indexing/verifying-googlebot).
 const GOOGLE_VERIFY = 'rdns googlebot.com google.com googleusercontent.com';
 
 export function normalizePath(rawUrl) {
@@ -209,6 +212,8 @@ export function createGateway(opts) {
     if (!target || !rawPath) return json(400, { error: 'host and path are required' });
     const app = appOf(target);
     if (!app) return json(404, { error: 'unknown site' });
+    if (maxConcurrent < 2)
+      return json(409, { error: 'scheduled renders need MAX_CONCURRENT_RENDERS of 2 or more' });
     const path = normalizePath(rawPath);
     const e = await render(target + path, renderUrl(target, path), policyOf(app), true);
     if (e.error) return json(502, { error: e.message });
